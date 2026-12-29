@@ -1,0 +1,19 @@
+# Build output
+bin/
+obj/
+dist/
+x64/
+ARM64/
+
+# Editors and tools
+.vs/
+.vscode/
+.idea/
+.claude/
+*.user
+*.suo
+*.binlog
+
+# Logs and local scratch files
+*.log
+*.tmp

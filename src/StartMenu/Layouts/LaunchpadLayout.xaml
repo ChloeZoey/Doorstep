@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Inspired by macOS Launchpad, in Windows 11 materials: every app as a big icon across the
+    whole screen, in pages, with folders. Pinned apps and folders come first, then the rest A to
+    Z. Search at the top; dots at the bottom for the pages; click empty space to close.
+-->
+<UserControl
+    x:Class="Doorstep.Layouts.LaunchpadLayout"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:apps="using:Doorstep.Apps"
+    xmlns:controls="using:Doorstep.Controls">
+
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default">
+                    <SolidColorBrush x:Key="LaunchpadTintBrush" Color="{ThemeResource SystemAccentColorDark3}" />
+                    <x:Double x:Key="LaunchpadTintOpacity">0.35</x:Double>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="LaunchpadTintBrush" Color="{ThemeResource SystemAccentColorLight2}" />
+                    <x:Double x:Key="LaunchpadTintOpacity">0.35</x:Double>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <Grid x:Name="Root" Background="Transparent" Tapped="OnBackgroundTapped" PointerWheelChanged="OnPointerWheel">
+        <Border x:Name="MenuTint" Background="{ThemeResource LaunchpadTintBrush}" IsHitTestVisible="False" Opacity="{ThemeResource LaunchpadTintOpacity}" Visibility="Collapsed" />
+        <Grid Padding="28,28,28,12" RowSpacing="12">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <Grid Width="300" HorizontalAlignment="Center">
+                <TextBox
+                    x:Name="SearchBoxElement"
+                    Height="34"
+                    Padding="12,6,36,0"
+                    AutomationProperties.Name="Search"
+                    IsSpellCheckEnabled="False"
+                    PlaceholderText="Search"
+                    PreviewKeyDown="OnSearchPreviewKeyDown"
+                    TextChanged="OnSearchTextChanged" />
+                <FontIcon
+                    x:Name="SearchGlyph"
+                    Margin="0,0,12,0"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Center"
+                    FontSize="14"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Glyph="&#xE721;"
+                    IsHitTestVisible="False" />
+            </Grid>
+
+            <!-- One page of icons at a time. The panel fits as many as the screen allows. -->
+            <Grid x:Name="PageHost" Grid.Row="1" SizeChanged="OnPageHostSizeChanged">
+                <GridView
+                    x:Name="PageGrid"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    AllowDrop="True"
+                    AutomationProperties.Name="Apps"
+                    CanDragItems="True"
+                    CanReorderItems="True"
+                    ContextRequested="OnItemContextRequested"
+                    ContainerContentChanging="OnContainerContentChanging"
+                    DragItemsCompleted="OnPageDragCompleted"
+                    IsItemClickEnabled="True"
+                    ItemClick="OnItemClick"
+                    ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                    ScrollViewer.VerticalScrollMode="Disabled"
+                    SelectionMode="None">
+                    <GridView.RenderTransform>
+                        <TranslateTransform x:Name="PageTranslate" />
+                    </GridView.RenderTransform>
+                    <GridView.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <ItemsWrapGrid x:Name="PagePanel" Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </GridView.ItemsPanel>
+                    <GridView.ItemContainerStyle>
+                        <Style BasedOn="{StaticResource DefaultGridViewItemStyle}" TargetType="GridViewItem">
+                            <Setter Property="Margin" Value="4" />
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                            <Setter Property="Padding" Value="0" />
+                        </Style>
+                    </GridView.ItemContainerStyle>
+                    <GridView.ItemTemplate>
+                        <DataTemplate x:DataType="apps:AppEntry">
+                            <StackPanel Width="132" Height="124" Padding="6,14,6,6" Spacing="10" ToolTipService.ToolTip="{x:Bind Name}">
+                                <Image x:Name="ItemIcon" Width="60" Height="60" Source="{x:Bind LargeIcon}" />
+                                <TextBlock
+                                    x:Name="ItemName"
+                                    FontSize="13"
+                                    MaxLines="2"
+                                    Text="{x:Bind Name}"
+                                    TextAlignment="Center"
+                                    TextTrimming="CharacterEllipsis"
+                                    TextWrapping="Wrap" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </GridView.ItemTemplate>
+                </GridView>
+                <controls:SearchResultsView x:Name="SearchView" Width="640" HorizontalAlignment="Center" Visibility="Collapsed" />
+            </Grid>
+
+            <!-- Account in the bottom-left corner; folders, recent files and power in the right. -->
+            <controls:MenuFooter x:Name="Footer" Grid.Row="2" />
+
+            <!-- Page dots -->
+            <StackPanel x:Name="Dots" Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center" Orientation="Horizontal" Spacing="4" />
+
+            <TextBlock
+                x:Name="StatusText"
+                Grid.Row="0"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Center"
+                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                Style="{ThemeResource CaptionTextBlockStyle}"
+                Visibility="Collapsed" />
+        </Grid>
+    </Grid>
+</UserControl>

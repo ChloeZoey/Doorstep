@@ -1,0 +1,66 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.22621.0</TargetPlatformMinVersion>
+    <RootNamespace>Doorstep</RootNamespace>
+    <AssemblyName>Doorstep</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' and '$(Platform)' == 'ARM64'">win-arm64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+
+    <UseWinUI>true</UseWinUI>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+
+    <!-- Startup/memory: AOT-compiled in Release. Keep all code AOT/trim safe (x:Bind, LibraryImport). -->
+    <IsAotCompatible>true</IsAotCompatible>
+    <PublishAot Condition="'$(Configuration)' == 'Release'">true</PublishAot>
+    <SelfContained Condition="'$(Configuration)' == 'Release'">true</SelfContained>
+    <!-- No .NET runtime to install, and nothing to JIT at startup. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <UseSystemResourceKeys Condition="'$(Configuration)' == 'Release'">true</UseSystemResourceKeys>
+    <TieredPGO>true</TieredPGO>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+
+  <!-- Record only the .pdb's name in the binary, not the path (and user name) it was built at. -->
+  <ItemGroup>
+    <LinkerArg Include="/PDBALTPATH:%25_PDB%25" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.9457" />
+  </ItemGroup>
+
+  <!-- Native hook helper (C++). Built by Visual Studio's MSBuild; the dotnet CLI can't build vcxproj. -->
+  <PropertyGroup>
+    <NativePlatform Condition="'$(RuntimeIdentifier)' == 'win-arm64'">ARM64</NativePlatform>
+    <NativePlatform Condition="'$(NativePlatform)' == ''">x64</NativePlatform>
+    <NativeProject>$(MSBuildThisFileDirectory)..\StartHook\StartHook.vcxproj</NativeProject>
+    <NativeOutDir>$(MSBuildThisFileDirectory)..\..\bin\native\$(NativePlatform)\$(Configuration)\</NativeOutDir>
+  </PropertyGroup>
+
+  <Target Name="BuildNativeHook" BeforeTargets="AssignTargetPaths" Condition="'$(MSBuildRuntimeType)' == 'Full'">
+    <MSBuild Projects="$(NativeProject)" Properties="Configuration=$(Configuration);Platform=$(NativePlatform)" Targets="Build" />
+  </Target>
+
+  <Target Name="IncludeNativeHook" AfterTargets="BuildNativeHook" BeforeTargets="AssignTargetPaths">
+    <Warning Condition="!Exists('$(NativeOutDir)StartHook.dll')" Text="StartHook.dll not found at $(NativeOutDir). Build with build.ps1 or Visual Studio." />
+    <ItemGroup Condition="Exists('$(NativeOutDir)StartHook.dll')">
+      <None Include="$(NativeOutDir)StartHook.dll" Link="StartHook.dll" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+
+</Project>

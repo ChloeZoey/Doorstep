@@ -1,0 +1,282 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Inspired by the Windows 10 Start menu, in Windows 11 materials. Left: a rail of shortcuts
+    (it opens out with labels). Middle: search, most used, and every app A to Z, with letters to
+    jump by. Right: pinned apps as tiles in four sizes, in named groups, placed where you drop them.
+-->
+<UserControl
+    x:Class="Doorstep.Layouts.Windows10Layout"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:apps="using:Doorstep.Apps"
+    xmlns:controls="using:Doorstep.Controls"
+    xmlns:local="using:Doorstep.Layouts">
+
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default">
+                    <SolidColorBrush x:Key="TileAccentBrush" Color="{ThemeResource SystemAccentColorDark1}" />
+                    <SolidColorBrush x:Key="MenuTintBrush" Color="{ThemeResource SystemAccentColorDark2}" />
+                    <x:Double x:Key="MenuTintOpacity">0.4</x:Double>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="TileAccentBrush" Color="{ThemeResource SystemAccentColor}" />
+                    <SolidColorBrush x:Key="MenuTintBrush" Color="{ThemeResource SystemAccentColorLight2}" />
+                    <x:Double x:Key="MenuTintOpacity">0.45</x:Double>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
+            <Style x:Key="RailButtonStyle" TargetType="Button">
+                <Setter Property="Height" Value="44" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="HorizontalContentAlignment" Value="Left" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+            </Style>
+
+            <Style x:Key="AppItemStyle" BasedOn="{StaticResource DefaultListViewItemStyle}" TargetType="ListViewItem">
+                <Setter Property="MinHeight" Value="0" />
+                <Setter Property="Padding" Value="26,0" />
+            </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <Grid>
+        <Border x:Name="MenuTint" Background="{ThemeResource MenuTintBrush}" IsHitTestVisible="False" Opacity="{ThemeResource MenuTintOpacity}" Visibility="Collapsed" />
+
+        <Grid x:Name="ColumnsGrid">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="52" />
+                <ColumnDefinition x:Name="AppsColumn" Width="300" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Apps: search, most used, A to Z -->
+            <Grid x:Name="AppsPane" Grid.Column="1" Padding="4,12,4,0" RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid Margin="6,0">
+                    <TextBox
+                        x:Name="SearchBoxElement"
+                        Height="34"
+                        Padding="12,6,36,0"
+                        AutomationProperties.Name="Search"
+                        IsSpellCheckEnabled="False"
+                        PlaceholderText="Type here to search"
+                        PreviewKeyDown="OnSearchPreviewKeyDown"
+                        TextChanged="OnSearchTextChanged" />
+                    <FontIcon
+                        x:Name="SearchGlyph"
+                        Margin="0,0,12,0"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center"
+                        FontSize="14"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Glyph="&#xE721;"
+                        IsHitTestVisible="False" />
+                </Grid>
+                <StackPanel x:Name="MostUsedPanel" Grid.Row="1">
+                    <TextBlock Margin="22,0,0,4" Style="{ThemeResource BodyStrongTextBlockStyle}" Text="Most used" />
+                    <ListView
+                        x:Name="MostUsedList"
+                        AutomationProperties.Name="Most used"
+                        ContextRequested="OnAppContextRequested"
+                        IsItemClickEnabled="True"
+                        ItemClick="OnAppClick"
+                        ItemContainerStyle="{StaticResource AppItemStyle}"
+                        SelectionMode="None">
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="apps:AppEntry">
+                                <Grid Height="40" ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="32" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Image Width="32" Height="32" Source="{x:Bind Icon}" />
+                                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <Rectangle Height="1" Margin="12,6,12,0" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                </StackPanel>
+                <controls:AllAppsList x:Name="AllApps" Grid.Row="2" />
+            </Grid>
+
+            <!--
+                Tiles: groups with names, each tile where you put it. A GridView on a Canvas does
+                the tiles (clicks, menus, drags); the layers behind and in front of it carry open
+                folders, group names and where a dragged tile would land.
+            -->
+            <Grid x:Name="TilesPane" Grid.Column="2" Padding="8,4,0,0">
+                <TextBlock
+                    x:Name="TilesEmptyText"
+                    Margin="4,16,12,0"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Style="{ThemeResource CaptionTextBlockStyle}"
+                    Text="Right-click an app and choose Pin to Start, or drag it here, to add a tile."
+                    TextWrapping="Wrap"
+                    Visibility="Collapsed" />
+                <ScrollViewer
+                    x:Name="TilesScroll"
+                    HorizontalScrollBarVisibility="Auto"
+                    HorizontalScrollMode="Auto"
+                    VerticalScrollBarVisibility="Auto">
+                    <Grid
+                        x:Name="Board"
+                        MinWidth="200"
+                        MinHeight="200"
+                        Padding="0,0,12,0"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Top"
+                        AllowDrop="True"
+                        Background="Transparent"
+                        DragLeave="OnBoardDragLeave"
+                        DragOver="OnBoardDragOver"
+                        Drop="OnBoardDrop">
+                        <Canvas x:Name="BackLayer" />
+                        <local:TileGridView
+                            x:Name="TileGrid"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Top"
+                            AutomationProperties.Name="Pinned"
+                            ContextRequested="OnTileContextRequested"
+                            IsItemClickEnabled="True"
+                            ItemClick="OnTileClick"
+                            ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                            ScrollViewer.HorizontalScrollMode="Disabled"
+                            ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                            ScrollViewer.VerticalScrollMode="Disabled"
+                            SelectionMode="None">
+                            <GridView.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <!-- Pinned to the corner at no size: sized, it gets centered in its slot. -->
+                                    <Canvas HorizontalAlignment="Left" VerticalAlignment="Top" />
+                                </ItemsPanelTemplate>
+                            </GridView.ItemsPanel>
+                            <GridView.ItemContainerStyle>
+                                <Style BasedOn="{StaticResource DefaultGridViewItemStyle}" TargetType="GridViewItem">
+                                    <Setter Property="Margin" Value="2" />
+                                    <Setter Property="Padding" Value="0" />
+                                    <Setter Property="MinWidth" Value="0" />
+                                    <Setter Property="MinHeight" Value="0" />
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                                </Style>
+                            </GridView.ItemContainerStyle>
+                            <GridView.ItemTemplate>
+                                <DataTemplate x:DataType="local:Tile">
+                                    <Grid
+                                        Width="{x:Bind PixelWidth}"
+                                        Height="{x:Bind PixelHeight}"
+                                        AutomationProperties.Name="{x:Bind Name}"
+                                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="4"
+                                        RequestedTheme="{x:Bind Theme}"
+                                        ToolTipService.ToolTip="{x:Bind Name}">
+                                        <Border Background="{ThemeResource TileAccentBrush}" Visibility="{x:Bind AccentVisibility}" />
+                                        <Image
+                                            Width="{x:Bind IconSize}"
+                                            Height="{x:Bind IconSize}"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center"
+                                            Source="{x:Bind Icon}"
+                                            Visibility="{x:Bind IconVisibility}" />
+                                        <ItemsControl
+                                            Width="{x:Bind FolderGridWidth}"
+                                            Margin="{x:Bind FolderGridMargin}"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center"
+                                            IsHitTestVisible="False"
+                                            ItemsSource="{x:Bind FolderIcons}"
+                                            Visibility="{x:Bind FolderVisibility}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <VariableSizedWrapGrid Orientation="Horizontal" />
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="local:FolderMini">
+                                                    <Grid Width="{x:Bind Cell}" Height="{x:Bind Cell}">
+                                                        <Image Width="{x:Bind Size}" Height="{x:Bind Size}" Source="{x:Bind Icon}" />
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBlock
+                                            Margin="8,0,8,6"
+                                            VerticalAlignment="Bottom"
+                                            FontSize="12"
+                                            MaxLines="1"
+                                            Text="{x:Bind Name}"
+                                            TextTrimming="CharacterEllipsis"
+                                            Visibility="{x:Bind NameVisibility}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </GridView.ItemTemplate>
+                        </local:TileGridView>
+                        <Canvas x:Name="FrontLayer" />
+                    </Grid>
+                </ScrollViewer>
+            </Grid>
+            <!-- Search takes the apps and tiles, as Windows 10's did -->
+            <controls:SearchResultsView
+                x:Name="SearchView"
+                Grid.Column="1"
+                Grid.ColumnSpan="2"
+                Padding="4,58,12,0"
+                Visibility="Collapsed" />
+
+            <!-- Rail: opens over the apps with labels, like Windows 10's -->
+            <Grid
+                x:Name="Rail"
+                Grid.ColumnSpan="2"
+                Width="52"
+                HorizontalAlignment="Left"
+                Canvas.ZIndex="1"
+                Padding="4,8,4,4">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Border
+                    x:Name="RailBackground"
+                    Grid.RowSpan="3"
+                    Margin="-4,-8,-4,-4"
+                    Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                    BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
+                    BorderThickness="0,0,1,0"
+                    Visibility="Collapsed" />
+                <Button
+                    x:Name="ExpandButton"
+                    AutomationProperties.Name="Expand"
+                    Click="OnExpandClick"
+                    Style="{StaticResource RailButtonStyle}"
+                    ToolTipService.ToolTip="Expand">
+                    <StackPanel Orientation="Horizontal" Spacing="16" Padding="12,0">
+                        <FontIcon FontSize="16" Glyph="&#xE700;" />
+                        <TextBlock x:Name="StartLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" Text="Start" Visibility="Collapsed" />
+                    </StackPanel>
+                </Button>
+                <TextBlock
+                    x:Name="StatusText"
+                    Grid.Row="1"
+                    Margin="8,0"
+                    VerticalAlignment="Bottom"
+                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                    Style="{ThemeResource CaptionTextBlockStyle}"
+                    TextWrapping="Wrap"
+                    Visibility="Collapsed" />
+                <StackPanel x:Name="RailButtons" Grid.Row="2" Spacing="2" />
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

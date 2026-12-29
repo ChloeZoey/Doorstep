@@ -1,0 +1,31 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025 # Has Visual Studio 2026.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build
+        shell: pwsh
+        run: .\build.ps1 -Publish
+      - name: Package
+        shell: pwsh
+        run: .\package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Doorstep-x64
+          path: dist/*.zip
+          if-no-files-found: error

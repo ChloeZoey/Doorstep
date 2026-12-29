@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Account on the left, status in the middle, folder shortcuts and power on the right. -->
+<UserControl
+    x:Class="Doorstep.Controls.MenuFooter"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Border
+        x:Name="Strip"
+        Height="64"
+        Padding="40,0,40,0"
+        Background="{ThemeResource StartFooterBackgroundBrush}"
+        BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+        BorderThickness="0,1,0,0">
+        <Grid ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <Button
+                x:Name="UserButton"
+                Padding="12,6"
+                VerticalAlignment="Center"
+                Background="Transparent"
+                BorderThickness="0">
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <PersonPicture x:Name="UserPicture" Width="32" Height="32" />
+                    <TextBlock x:Name="UserName" VerticalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}" />
+                </StackPanel>
+            </Button>
+
+            <TextBlock
+                x:Name="StatusText"
+                Grid.Column="1"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                Style="{ThemeResource CaptionTextBlockStyle}"
+                TextTrimming="CharacterEllipsis" />
+
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
+                <StackPanel x:Name="Extras" Orientation="Horizontal" Spacing="4" />
+                <StackPanel x:Name="Folders" Orientation="Horizontal" Spacing="4" />
+                <Button
+                    x:Name="PowerButton"
+                    Width="40"
+                    Height="40"
+                    Padding="0"
+                    VerticalAlignment="Center"
+                    AutomationProperties.Name="Power"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    ToolTipService.ToolTip="Power">
+                    <FontIcon FontSize="16" Glyph="&#xE7E8;" />
+                </Button>
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

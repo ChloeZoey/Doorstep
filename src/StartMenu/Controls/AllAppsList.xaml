@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Every app, A to Z, with letter headers; tap a letter to jump. For any layout. -->
+<UserControl
+    x:Class="Doorstep.Controls.AllAppsList"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:apps="using:Doorstep.Apps"
+    xmlns:controls="using:Doorstep.Controls"
+    xmlns:data="using:Microsoft.UI.Xaml.Data">
+
+    <Grid>
+        <Grid.Resources>
+            <CollectionViewSource x:Name="Source" IsSourceGrouped="True" />
+            <DataTemplate x:Key="AppTemplate" x:DataType="apps:AppEntry">
+                <Grid Height="40" ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Image Width="24" Height="24" Source="{x:Bind Icon}" />
+                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                </Grid>
+            </DataTemplate>
+            <!-- An app inside an open folder: indented under it. -->
+            <DataTemplate x:Key="FolderAppTemplate" x:DataType="apps:AppEntry">
+                <Grid Height="40" Margin="24,0,0,0" ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Image Width="24" Height="24" Source="{x:Bind Icon}" />
+                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                </Grid>
+            </DataTemplate>
+            <DataTemplate x:Key="FolderTemplate" x:DataType="apps:AppFolderItem">
+                <Grid Height="40" ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Image Width="24" Height="24" Source="{x:Bind Icon, Mode=OneWay}" />
+                    <FontIcon FontSize="20" Glyph="&#xE8B7;" Visibility="{x:Bind GlyphVisibility, Mode=OneWay}" />
+                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                    <FontIcon Grid.Column="2" Margin="0,0,8,0" FontSize="12" Glyph="{x:Bind Chevron, Mode=OneWay}" />
+                </Grid>
+            </DataTemplate>
+            <controls:AllAppsTemplateSelector
+                x:Key="ItemTemplates"
+                App="{StaticResource AppTemplate}"
+                Folder="{StaticResource FolderTemplate}"
+                FolderApp="{StaticResource FolderAppTemplate}" />
+        </Grid.Resources>
+
+        <SemanticZoom x:Name="Zoom">
+            <SemanticZoom.ZoomedInView>
+                <ListView
+                    x:Name="List"
+                    Padding="8,0,8,16"
+                    ContextRequested="OnContextRequested"
+                    IsItemClickEnabled="True"
+                    ItemClick="OnItemClick"
+                    ItemTemplateSelector="{StaticResource ItemTemplates}"
+                    SelectionMode="None">
+                    <ListView.GroupStyle>
+                        <GroupStyle HidesIfEmpty="True">
+                            <GroupStyle.HeaderTemplate>
+                                <DataTemplate x:DataType="apps:AppGroup">
+                                    <TextBlock Style="{ThemeResource BodyStrongTextBlockStyle}" Text="{x:Bind Title}" />
+                                </DataTemplate>
+                            </GroupStyle.HeaderTemplate>
+                        </GroupStyle>
+                    </ListView.GroupStyle>
+                </ListView>
+            </SemanticZoom.ZoomedInView>
+            <SemanticZoom.ZoomedOutView>
+                <GridView x:Name="LettersGrid" Margin="0,24,0,0" HorizontalAlignment="Center" VerticalAlignment="Top">
+                    <GridView.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <ItemsWrapGrid MaximumRowsOrColumns="6" Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </GridView.ItemsPanel>
+                    <GridView.ItemTemplate>
+                        <DataTemplate x:DataType="data:ICollectionViewGroup">
+                            <Grid Width="56" Height="56">
+                                <TextBlock
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Style="{ThemeResource SubtitleTextBlockStyle}"
+                                    Text="{x:Bind ((apps:AppGroup)Group).Key}" />
+                            </Grid>
+                        </DataTemplate>
+                    </GridView.ItemTemplate>
+                </GridView>
+            </SemanticZoom.ZoomedOutView>
+        </SemanticZoom>
+    </Grid>
+</UserControl>

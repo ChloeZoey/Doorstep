@@ -1,0 +1,10 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="ARM64" />
+  </Configurations>
+  <Project Path="src/StartHook/StartHook.vcxproj" Id="5f0c8f6e-6f53-4a8e-9a0a-3a2d6c1b7e01" />
+  <Project Path="src/StartMenu/StartMenu.csproj">
+    <BuildDependency Project="src/StartHook/StartHook.vcxproj" />
+  </Project>
+</Solution>

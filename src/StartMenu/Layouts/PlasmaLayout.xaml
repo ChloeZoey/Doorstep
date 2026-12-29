@@ -1,0 +1,274 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Inspired by KDE Plasma's application launcher, in Windows 11 materials. Your picture, name and
+    search across the top. Favorites first, as large icons; categories down the side (hover to
+    switch, as Plasma does). Along the bottom: Applications or Places, and the session buttons.
+-->
+<UserControl
+    x:Class="Doorstep.Layouts.PlasmaLayout"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:apps="using:Doorstep.Apps"
+    xmlns:controls="using:Doorstep.Controls"
+    xmlns:local="using:Doorstep.Layouts"
+    xmlns:search="using:Doorstep.Search">
+
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default">
+                    <SolidColorBrush x:Key="PlasmaTintBrush" Color="{ThemeResource SystemAccentColorDark2}" />
+                    <x:Double x:Key="PlasmaTintOpacity">0.35</x:Double>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="PlasmaTintBrush" Color="{ThemeResource SystemAccentColorLight2}" />
+                    <x:Double x:Key="PlasmaTintOpacity">0.4</x:Double>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
+            <Style x:Key="RowStyle" BasedOn="{StaticResource DefaultListViewItemStyle}" TargetType="ListViewItem">
+                <Setter Property="MinHeight" Value="0" />
+                <Setter Property="Padding" Value="10,0" />
+            </Style>
+
+            <DataTemplate x:Key="AppRowTemplate" x:DataType="apps:AppEntry">
+                <Grid Height="42" ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="32" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Image Width="32" Height="32" Source="{x:Bind Icon}" />
+                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                </Grid>
+            </DataTemplate>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <Grid>
+        <Border x:Name="MenuTint" Background="{ThemeResource PlasmaTintBrush}" IsHitTestVisible="False" Opacity="{ThemeResource PlasmaTintOpacity}" Visibility="Collapsed" />
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Header: you, and search -->
+            <Grid Padding="16,12" ColumnSpacing="12" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="2*" MaxWidth="320" />
+                </Grid.ColumnDefinitions>
+                <PersonPicture x:Name="UserPicture" Width="36" Height="36" />
+                <TextBlock
+                    x:Name="UserName"
+                    Grid.Column="1"
+                    VerticalAlignment="Center"
+                    Style="{ThemeResource BodyStrongTextBlockStyle}"
+                    TextTrimming="CharacterEllipsis" />
+                <Grid Grid.Column="2">
+                    <TextBox
+                        x:Name="SearchBoxElement"
+                        Height="34"
+                        Padding="12,6,36,0"
+                        AutomationProperties.Name="Search"
+                        IsSpellCheckEnabled="False"
+                        PlaceholderText="Search…"
+                        PreviewKeyDown="OnSearchPreviewKeyDown"
+                        TextChanged="OnSearchTextChanged" />
+                    <FontIcon
+                        x:Name="SearchGlyph"
+                        Margin="0,0,12,0"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center"
+                        FontSize="14"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Glyph="&#xE721;"
+                        IsHitTestVisible="False" />
+                </Grid>
+            </Grid>
+
+            <!-- Body: the side list and what it shows -->
+            <Grid x:Name="BodyGrid" Grid.Row="1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="200" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <ListView
+                    x:Name="SideList"
+                    Padding="0,8"
+                    AutomationProperties.Name="Categories"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="0,0,1,0"
+                    IsItemClickEnabled="True"
+                    ItemClick="OnSideItemClick"
+                    ItemContainerStyle="{StaticResource RowStyle}"
+                    SelectionChanged="OnSideSelectionChanged"
+                    SelectionMode="Single">
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="local:SideEntry">
+                            <Grid
+                                Height="38"
+                                AutomationProperties.Name="{x:Bind Name}"
+                                Background="Transparent"
+                                ColumnSpacing="12"
+                                PointerEntered="OnSidePointerEntered"
+                                PointerExited="OnSidePointerExited">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="20" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon FontSize="16" Glyph="{x:Bind Glyph}" />
+                                <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+
+                <!-- Favorites: big, first thing you see -->
+                <GridView
+                    x:Name="FavoritesGrid"
+                    Grid.Column="1"
+                    Padding="12,12,8,8"
+                    AllowDrop="True"
+                    AutomationProperties.Name="Favorites"
+                    CanDragItems="True"
+                    CanReorderItems="True"
+                    ContextRequested="OnFavoriteContextRequested"
+                    DragItemsCompleted="OnFavoritesDragCompleted"
+                    IsItemClickEnabled="True"
+                    ItemClick="OnAppClick"
+                    SelectionMode="None">
+                    <GridView.ItemContainerStyle>
+                        <Style BasedOn="{StaticResource DefaultGridViewItemStyle}" TargetType="GridViewItem">
+                            <Setter Property="Margin" Value="2" />
+                            <Setter Property="Padding" Value="0" />
+                        </Style>
+                    </GridView.ItemContainerStyle>
+                    <GridView.ItemTemplate>
+                        <DataTemplate x:DataType="apps:AppEntry">
+                            <StackPanel Width="104" Height="104" Padding="4,12,4,4" Spacing="8" ToolTipService.ToolTip="{x:Bind Name}">
+                                <Image Width="48" Height="48" Source="{x:Bind LargeIcon}" />
+                                <TextBlock
+                                    FontSize="12"
+                                    MaxLines="2"
+                                    Text="{x:Bind Name}"
+                                    TextAlignment="Center"
+                                    TextTrimming="CharacterEllipsis"
+                                    TextWrapping="Wrap" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </GridView.ItemTemplate>
+                </GridView>
+                <TextBlock
+                    x:Name="FavoritesEmptyText"
+                    Grid.Column="1"
+                    Margin="20"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Text="Right-click an app and choose Pin to Start to add it to Favorites."
+                    TextWrapping="Wrap"
+                    Visibility="Collapsed" />
+
+                <!-- A category, all apps, or frequently used -->
+                <ListView
+                    x:Name="AppList"
+                    Grid.Column="1"
+                    Padding="0,8"
+                    AutomationProperties.Name="Applications"
+                    ContextRequested="OnAppContextRequested"
+                    IsItemClickEnabled="True"
+                    ItemClick="OnAppClick"
+                    ItemContainerStyle="{StaticResource RowStyle}"
+                    ItemTemplate="{StaticResource AppRowTemplate}"
+                    SelectionMode="None"
+                    Visibility="Collapsed" />
+
+                <!-- Places and history -->
+                <ListView
+                    x:Name="PlacesList"
+                    Grid.Column="1"
+                    Padding="0,8"
+                    AutomationProperties.Name="Places"
+                    ContextRequested="OnPlaceContextRequested"
+                    IsItemClickEnabled="True"
+                    ItemClick="OnPlaceClick"
+                    ItemContainerStyle="{StaticResource RowStyle}"
+                    SelectionMode="None"
+                    Visibility="Collapsed">
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="search:SearchResult">
+                            <Grid Height="42" AutomationProperties.Name="{x:Bind Title}" ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="32" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Image Width="24" Height="24" Source="{x:Bind Icon}" Visibility="{x:Bind ImageVisibility}" />
+                                <FontIcon FontSize="18" Glyph="{x:Bind Glyph}" Visibility="{x:Bind GlyphVisibility}" />
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock
+                                        FontSize="12"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        Text="{x:Bind Subtitle}"
+                                        TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+                <TextBlock
+                    x:Name="PlacesEmptyText"
+                    Grid.Column="1"
+                    Margin="20"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    TextWrapping="Wrap"
+                    Visibility="Collapsed" />
+            </Grid>
+
+            <controls:SearchResultsView x:Name="SearchView" Grid.Row="1" Padding="8,8,8,0" Visibility="Collapsed" />
+
+            <!-- Footer: tabs, and the session -->
+            <Grid Grid.Row="2" Padding="8,6" ColumnSpacing="4" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <SelectorBar x:Name="Tabs" SelectionChanged="OnTabChanged">
+                    <SelectorBarItem x:Name="ApplicationsTab" Icon="AllApps" IsSelected="True" Text="Applications" />
+                    <SelectorBarItem x:Name="PlacesTab" Icon="MapPin" Text="Places" />
+                </SelectorBar>
+                <TextBlock
+                    x:Name="StatusText"
+                    Grid.Column="0"
+                    Margin="220,0,8,0"
+                    VerticalAlignment="Center"
+                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                    Style="{ThemeResource CaptionTextBlockStyle}"
+                    TextTrimming="CharacterEllipsis"
+                    Visibility="Collapsed" />
+                <Button x:Name="LockButton" Grid.Column="1" AutomationProperties.Name="Lock" Background="Transparent" BorderThickness="0" Click="OnLockClick" ToolTipService.ToolTip="Lock">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon FontSize="14" Glyph="&#xE72E;" />
+                        <TextBlock Text="Lock" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="LeaveButton" Grid.Column="2" AutomationProperties.Name="Leave" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Account">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon FontSize="14" Glyph="&#xE748;" />
+                        <TextBlock Text="Leave" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="PowerButton" Grid.Column="3" AutomationProperties.Name="Power" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Power">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon FontSize="14" Glyph="&#xE7E8;" />
+                        <TextBlock Text="Power" />
+                    </StackPanel>
+                </Button>
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

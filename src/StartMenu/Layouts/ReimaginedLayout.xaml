@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    "Reimagined": a redesign of the Windows 11 menu, to be designed with the user.
+    For now a working skeleton: search, every app in one list (no extra click), footer.
+-->
+<UserControl
+    x:Class="Doorstep.Layouts.ReimaginedLayout"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Doorstep.Controls">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid Padding="24,24,24,0" RowSpacing="16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Grid>
+                <TextBox
+                    x:Name="SearchBoxElement"
+                    Height="36"
+                    Padding="40,7,12,0"
+                    AutomationProperties.Name="Search"
+                    CornerRadius="8"
+                    IsSpellCheckEnabled="False"
+                    PlaceholderText="Type to search"
+                    PreviewKeyDown="OnSearchPreviewKeyDown" />
+                <FontIcon
+                    Margin="14,0,0,0"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Center"
+                    FontSize="14"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Glyph="&#xE721;"
+                    IsHitTestVisible="False" />
+            </Grid>
+
+            <TextBlock
+                x:Name="ListHeader"
+                Grid.Row="1"
+                Margin="12,0,0,0"
+                Style="{ThemeResource BodyStrongTextBlockStyle}"
+                Text="All apps" />
+
+            <controls:AllAppsList x:Name="AllApps" Grid.Row="2" />
+            <controls:SearchResultsView x:Name="SearchView" Grid.Row="1" Grid.RowSpan="2" Visibility="Collapsed" />
+        </Grid>
+
+        <controls:MenuFooter x:Name="Footer" Grid.Row="1" />
+    </Grid>
+</UserControl>
