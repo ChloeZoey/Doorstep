@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Windows.System;
 using Doorstep.Apps;
 using Doorstep.Native;
@@ -36,6 +37,11 @@ internal sealed class MenuContext
 
         Catalog.Changed += OnCatalogChanged;
         State.PinsChanged += RefreshPinned;
+        State.PinsChanged += () =>
+        {
+            if (!_undoableChange)
+                DropUndo(); // It would take this newer change back as well.
+        };
         OnCatalogChanged();
         _ = LoadUserAsync();
     }
@@ -53,6 +59,21 @@ internal sealed class MenuContext
 
     /// <summary>Our setting, and Windows' own "Animation effects".</summary>
     public bool AnimationsOn => _window.AnimationsOn;
+    public double TextScale => _window.TextScale;
+
+    /// <summary>
+    /// Call with the biggest icon the style shows, in its own units, when that changes. Checked
+    /// again when the menu opens, as it can be on a monitor with other scaling.
+    /// </summary>
+    public void UseIconSize(double size)
+    {
+        _iconSize = size;
+        CheckIconSize();
+    }
+
+    public void CheckIconSize() => Catalog.NeedIcons(_iconSize * _window.Scale);
+    private double _iconSize;
+
     public bool IsShown => _window.IsShown;
     public void Hide() => _window.HideMenu();
 
@@ -80,12 +101,41 @@ internal sealed class MenuContext
 
     private void RefreshPinned()
     {
+        CloseChangedFolder(); // First: closing saves its name, which comes back here.
         var resolved = (State.State.Pins ?? []).Select(ResolvePin).OfType<AppEntry>().ToList();
         if (resolved.SequenceEqual(Pinned))
             return;
-        Pinned.Clear();
-        foreach (var app in resolved)
-            Pinned.Add(app);
+
+        // A pin that changed (a folder's name, apps or icon) is swapped in its place.
+        for (int i = 0; i < Pinned.Count; i++)
+            if (resolved.Find(a => a.ParsingName == Pinned[i].ParsingName) is { } now && now != Pinned[i])
+                Pinned[i] = now;
+        Sync(Pinned, resolved);
+    }
+
+    /// <summary>
+    /// Makes a shown list match <paramref name="wanted"/> by changing only what differs. Cleared
+    /// and filled again, it would scroll to its top and lose the keyboard focus.
+    /// </summary>
+    public static void Sync<T>(ObservableCollection<T> list, IReadOnlyList<T> wanted) where T : class
+    {
+        var keep = wanted.ToHashSet();
+        for (int i = list.Count - 1; i >= 0; i--)
+            if (!keep.Contains(list[i]))
+                list.RemoveAt(i);
+        for (int i = 0; i < wanted.Count; i++)
+        {
+            int at = i;
+            while (at < list.Count && list[at] != wanted[i])
+                at++;
+            if (at == i && at < list.Count)
+                continue;
+            if (at < list.Count)
+                list.RemoveAt(at); // (Not Move: to a XAML list that's a reset.)
+            list.Insert(i, wanted[i]);
+        }
+        while (list.Count > wanted.Count)
+            list.RemoveAt(list.Count - 1);
     }
 
     // Folder entries are reused while nothing about them changes, so lists don't redraw them.
@@ -130,6 +180,22 @@ internal sealed class MenuContext
     // ---------------------------------------------------------------------------------------------
 
     private Flyout? _openFolder;
+    private AppEntry? _openFolderEntry;
+
+    /// <summary>
+    /// Closes the open folder if its apps are no longer the ones it shows (one was unpinned,
+    /// hidden or uninstalled, say). A new name alone leaves it open.
+    /// </summary>
+    private void CloseChangedFolder()
+    {
+        if (_openFolder is not { IsOpen: true } flyout || _openFolderEntry is not { FolderApps: { } shown } folder)
+            return;
+        if (ResolvePin(folder.ParsingName)?.FolderApps is { } apps &&
+            apps.Select(a => a.ParsingName).SequenceEqual(shown.Select(a => a.ParsingName)))
+            return;
+        _openFolderEntry = null;
+        flyout.Hide();
+    }
 
     /// <summary>Opens a pinned folder over the menu: its apps, and its name to edit.</summary>
     public void OpenPinFolder(AppEntry folder)
@@ -147,9 +213,16 @@ internal sealed class MenuContext
             MinWidth = 160,
             BorderThickness = new Thickness(0),
             Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            IsTabStop = false, // Until it's open, so the focus starts on the apps.
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(name, "Folder name");
-        void Rename() => State.RenameFolder(folder.ParsingName, name.Text);
+        string saved = folder.Name;
+        void Rename()
+        {
+            State.RenameFolder(folder.ParsingName, name.Text);
+            if (!string.IsNullOrWhiteSpace(name.Text))
+                saved = name.Text;
+        }
         name.LostFocus += (_, _) => Rename();
         name.KeyDown += (_, e) =>
         {
@@ -157,6 +230,10 @@ internal sealed class MenuContext
             {
                 e.Handled = true;
                 Rename();
+            }
+            else if (e.Key == VirtualKey.Escape)
+            {
+                name.Text = saved; // Drops the edit. (Not handled: Escape closes the folder as well.)
             }
         };
 
@@ -173,6 +250,12 @@ internal sealed class MenuContext
         presenter.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(12)));
         presenter.Setters.Add(new Setter(Control.CornerRadiusProperty, new CornerRadius(8)));
         _openFolder = new Flyout { Content = content, FlyoutPresenterStyle = presenter };
+        _openFolderEntry = folder;
+        _openFolder.Opened += (_, _) =>
+        {
+            name.IsTabStop = true;
+            (grid.Children.FirstOrDefault() as Control)?.Focus(FocusState.Programmatic);
+        };
         _openFolder.Closed += (_, _) => Rename();
 
         // Centered over the menu, a little above the middle, at its own size.
@@ -288,7 +371,11 @@ internal sealed class MenuContext
                 e.DragUIOverride.IsCaptionVisible = true;
             }
         }), handledEventsToo: true);
-        list.AddHandler(UIElement.DragLeaveEvent, new DragEventHandler((_, _) => Highlight(null)), handledEventsToo: true);
+        list.AddHandler(UIElement.DragLeaveEvent, new DragEventHandler((_, _) =>
+        {
+            Highlight(null);
+            target = null; // Or a drop outside (on the desktop) would still make the folder.
+        }), handledEventsToo: true);
         list.DragItemsCompleted += (_, e) =>
         {
             Highlight(null);
@@ -298,16 +385,16 @@ internal sealed class MenuContext
         };
     }
 
-    /// <summary>The listed apps grouped by first letter, "#" first; then the tools, if tidied away.</summary>
+    /// <summary>The listed apps grouped by heading, "#" first; then the tools, if tidied away.</summary>
     public List<AppGroup> AppGroups()
     {
         var listing = Catalog.Listing;
         var items = listing.Listed.Select(a => (Name: a.Name, Key: a.GroupKey, Item: (object)a))
-            .Concat(listing.ListFolders.Select(f => (Name: f.Name, Key: AppEntry.BuildGroupKey(f.Name),
+            .Concat(listing.ListFolders.Select(f => (Name: f.Name, Key: LetterIndex.Current.HeadingOf(f.Name),
                 Item: (object)ListFolder(f.Name, f.Apps))));
         var groups = items
             .GroupBy(i => i.Key)
-            .OrderBy(g => g.Key == "#" ? 0 : 1)
+            .OrderBy(g => LetterIndex.Current.OrderOf(g.Key))
             .ThenBy(g => g.Key, StringComparer.Ordinal)
             .Select(g => new AppGroup(g.Key, g.OrderBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase).Select(i => i.Item)))
             .ToList();
@@ -319,7 +406,7 @@ internal sealed class MenuContext
                 .GroupBy(t => TopFolder(listing.TreePath(t) ?? AppListing.ToolsFolder), StringComparer.CurrentCultureIgnoreCase)
                 .Select(g => g.Count() == 1
                     ? (Name: g.First().Name, Item: (object)g.First())
-                    : (Name: g.Key, Item: (object)ListFolder(g.Key, g.ToList())))
+                    : (Name: listing.FolderName(g.Key), Item: (object)ListFolder(listing.FolderName(g.Key), g.ToList())))
                 .OrderBy(i => i.Item is AppFolderItem ? 0 : 1)
                 .ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase)
                 .Select(i => i.Item);
@@ -407,8 +494,88 @@ internal sealed class MenuContext
     }
 
     // ---------------------------------------------------------------------------------------------
+    // Undo
+    // ---------------------------------------------------------------------------------------------
+
+    public sealed record UndoOffer(string Message, Action Run);
+
+    /// <summary>
+    /// How to take back the last thing removed from the menu, while the menu offers that: for some
+    /// seconds, until the pins change again or the menu closes.
+    /// </summary>
+    public UndoOffer? Undo { get; private set; }
+    public event Action? UndoChanged;
+    private bool _undoableChange;
+
+    private void Undoable(string message, Action change, Action undo)
+    {
+        _undoableChange = true;
+        try
+        {
+            change();
+        }
+        finally
+        {
+            _undoableChange = false;
+        }
+        Undo = new UndoOffer(message, undo);
+        UndoChanged?.Invoke();
+    }
+
+    /// <summary>Makes a change to the pins that can be taken back.</summary>
+    public void UndoablePins(string message, Action change)
+    {
+        var before = State.CopyPins();
+        Undoable(message, change, () => State.RestorePins(before));
+    }
+
+    public void RunUndo()
+    {
+        if (Undo is not { } offer)
+            return;
+        DropUndo();
+        offer.Run();
+    }
+
+    public void DropUndo()
+    {
+        if (Undo is null)
+            return;
+        Undo = null;
+        UndoChanged?.Invoke();
+    }
+
+    /// <summary>Unpins apps and folders (with the apps in them).</summary>
+    public void Unpin(IReadOnlyList<AppEntry> items)
+    {
+        string message = items.Count > 1 ? $"{items.Count} items unpinned"
+            : items[0].IsFolder ? $"{items[0].Name} and its apps unpinned" : $"{items[0].Name} unpinned";
+        UndoablePins(message, () =>
+        {
+            foreach (var item in items)
+                State.Unpin(item);
+        });
+    }
+
+    // ---------------------------------------------------------------------------------------------
     // Launching
     // ---------------------------------------------------------------------------------------------
+
+    /// <summary>More than this many at once, and the menu asks first: a stray click on "Open" is easy.</summary>
+    private const int OpenWithoutAsking = 5;
+
+    /// <summary>Opens several items. False if the answer was no.</summary>
+    public async Task<bool> OpenAllAsync(IReadOnlyList<AppEntry> apps, IReadOnlyList<SearchResult> files)
+    {
+        int count = apps.Count + files.Count;
+        if (count > OpenWithoutAsking && !await _window.ConfirmAsync($"Open {count} items?", "They all open at once.", "Open all"))
+            return false;
+        foreach (var app in apps)
+            LaunchApp(app);
+        foreach (var file in files)
+            Activate(file);
+        return true;
+    }
 
     public void LaunchApp(AppEntry app, string? verb = null)
     {
@@ -431,9 +598,7 @@ internal sealed class MenuContext
                 LaunchApp(app, verb);
                 return;
             case ResultKind.Calculator when result.Value is { } value:
-                var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
-                package.SetText(value);
-                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+                Copy(value);
                 Hide();
                 return;
             case ResultKind.Command when result.Path is { } command:
@@ -454,6 +619,21 @@ internal sealed class MenuContext
     {
         Hide();
         _ = Launcher.LaunchUriAsync(new Uri(uri));
+    }
+
+    /// <summary>Puts text on the clipboard. That fails while another program has it open.</summary>
+    public static void Copy(string text)
+    {
+        try
+        {
+            var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            package.SetText(text);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+        }
+        catch (Exception ex)
+        {
+            ErrorLog.Write("Clipboard", ex);
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -488,16 +668,27 @@ internal sealed class MenuContext
     /// </summary>
     public bool ShowSelectionMenu(FrameworkElement target, Windows.Foundation.Point? point)
     {
-        if (target is not SelectorItem { Content: { } item } || !Selection.IsSelected(item))
+        if (ItemAround(target) is not { Content: { } item } || !Selection.IsSelected(item))
             return false;
         ShowMenuAt(Selection.Menu(), target, point);
         return true;
     }
 
+    /// <summary>
+    /// The list item a right-click was on: the mouse hits something inside it (its icon, its
+    /// text), the keyboard gives the item itself.
+    /// </summary>
+    private static SelectorItem? ItemAround(DependencyObject? element)
+    {
+        while (element is not (null or SelectorItem))
+            element = VisualTreeHelper.GetParent(element);
+        return element as SelectorItem;
+    }
+
     /// <summary>"Select", to start picking several items with this one (Ctrl+click's menu twin).</summary>
     public void AddSelect(MenuFlyout menu, FrameworkElement target)
     {
-        if (target is not SelectorItem { Content: { } item } container ||
+        if (ItemAround(target) is not { Content: { } item } container ||
             ItemsControl.ItemsControlFromItemContainer(container) is not ListViewBase list)
             return;
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -558,12 +749,7 @@ internal sealed class MenuContext
             Hide();
             AppsNative.ShowInFolder(path);
         }));
-        menu.Items.Add(MenuItem("Copy as path", "", () =>
-        {
-            var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
-            package.SetText($"\"{path}\"");
-            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
-        }));
+        menu.Items.Add(MenuItem("Copy as path", "", () => Copy($"\"{path}\"")));
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(MenuItem("Properties", "", () =>
         {
@@ -600,11 +786,16 @@ internal sealed class MenuContext
     private void AddRemoveFromRecommended(MenuFlyout menu, SearchResult result)
     {
         menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(MenuItem("Remove from list", "", () => Recommended.Hide(result)));
+        menu.Items.Add(MenuItem("Remove from list", "", AfterMenu(() =>
+            Undoable($"{result.Title} removed from the list", () => Recommended.Hide(result), () => Recommended.Unhide(result)))));
     }
 
     public static void ShowMenuAt(MenuFlyout menu, FrameworkElement target, Windows.Foundation.Point? point)
     {
+        s_openMenu = menu;
+        s_focusedRow = FocusManager.GetFocusedElement(target.XamlRoot) is SelectorItem { FocusState: var state } row &&
+            ItemsControl.ItemsControlFromItemContainer(row) is ListViewBase list
+                ? new FocusedRow(list, row.Content, list.IndexFromContainer(row), state) : null;
         if (point is { } p)
             menu.ShowAt(target, new FlyoutShowOptions { Position = p });
         else
@@ -633,11 +824,11 @@ internal sealed class MenuContext
         if (app.IsFolder)
         {
             menu.Items.Add(MenuItem("Open", "", () => OpenPinFolder(app)));
-            menu.Items.Add(MenuItem("Ungroup", "", () => State.Ungroup(app.ParsingName)));
+            menu.Items.Add(MenuItem("Ungroup", "", AfterMenu(() => State.Ungroup(app.ParsingName))));
             if (Pinned.IndexOf(app) > 0)
-                menu.Items.Add(MenuItem("Move to front", "", () => State.MovePin(app, 0)));
+                menu.Items.Add(MenuItem("Move to front", "", AfterMenu(() => State.MovePin(app, 0))));
             menu.Items.Add(new MenuFlyoutSeparator());
-            menu.Items.Add(MenuItem("Unpin folder and its apps", "", () => State.Unpin(app)));
+            menu.Items.Add(MenuItem("Unpin folder and its apps", "", AfterMenu(() => Unpin(new[] { app }))));
             return menu;
         }
 
@@ -659,9 +850,9 @@ internal sealed class MenuContext
 
         if (State.IsPinned(app))
         {
-            menu.Items.Add(MenuItem("Unpin from Start", "", () => State.Unpin(app)));
+            menu.Items.Add(MenuItem("Unpin from Start", "", AfterMenu(() => Unpin(new[] { app }))));
             if (inPinned && Pinned.IndexOf(app) > 0)
-                menu.Items.Add(MenuItem("Move to front", "", () => State.MovePin(app, 0)));
+                menu.Items.Add(MenuItem("Move to front", "", AfterMenu(() => State.MovePin(app, 0))));
         }
         else
         {
@@ -686,7 +877,6 @@ internal sealed class MenuContext
                 sub.Items.Add(item);
             }
             menu.Items.Add(sub);
-            menu.Items.Add(new MenuFlyoutSeparator());
         }
 
         // Keyboard and mouse alike can make folders: "drag onto" has a menu twin.
@@ -696,7 +886,8 @@ internal sealed class MenuContext
             foreach (var other in Pinned.Where(p => p != app))
             {
                 var item = new MenuFlyoutItem { Text = other.IsFolder ? other.Name + " (folder)" : other.Name };
-                item.Click += (_, _) => State.GroupWith(other.ParsingName, app);
+                var join = AfterMenu(() => State.GroupWith(other.ParsingName, app));
+                item.Click += (_, _) => join();
                 group.Items.Add(item);
             }
             menu.Items.Add(group);
@@ -715,7 +906,7 @@ internal sealed class MenuContext
 
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(MenuItem("Uninstall", "", () => OpenUri("ms-settings:appsfeatures")));
-        menu.Items.Insert(menu.Items.Count - 1, MenuItem("Hide from Start", "", () => HideApps(new[] { app })));
+        menu.Items.Insert(menu.Items.Count - 1, MenuItem("Hide from Start", "", AfterMenu(() => HideApps(new[] { app }))));
         return menu;
     }
 
@@ -725,15 +916,16 @@ internal sealed class MenuContext
     /// </summary>
     public void HideApps(IEnumerable<AppEntry> apps)
     {
-        var names = apps.Where(a => !a.IsFolder).Select(a => a.ParsingName).ToList();
-        if (names.Count == 0)
+        var hide = apps.Where(a => !a.IsFolder && !S.HiddenApps.Contains(a.ParsingName, StringComparer.OrdinalIgnoreCase)).ToList();
+        if (hide.Count == 0)
             return;
-        Settings.Update(s =>
+        var names = hide.Select(a => a.ParsingName).ToList();
+        Undoable(hide.Count == 1 ? $"{hide[0].Name} hidden" : $"{hide.Count} apps hidden", () => Settings.Update(s =>
         {
             foreach (string name in names)
                 if (!s.HiddenApps.Contains(name, StringComparer.OrdinalIgnoreCase))
                     s.HiddenApps.Add(name);
-        });
+        }), () => Settings.Update(s => s.HiddenApps.RemoveAll(h => names.Contains(h, StringComparer.OrdinalIgnoreCase))));
     }
 
     /// <summary>Recent files as menu entries (for a CascadeMenu), with their menus and drag.</summary>
@@ -782,6 +974,48 @@ internal sealed class MenuContext
         return item;
     }
 
+    /// <summary>The list item that had the focus when a right-click menu opened.</summary>
+    private sealed record FocusedRow(ListViewBase List, object Item, int Index, FocusState State)
+    {
+        /// <summary>
+        /// Focuses the item again, or if it's gone the one now in its place. (XAML would go to the
+        /// next control after the list, or the window's first one.)
+        /// </summary>
+        public void Restore()
+        {
+            int at = List.Items.IndexOf(Item);
+            at = at >= 0 ? at : Math.Min(Index, List.Items.Count - 1);
+            if (at < 0 || List.XamlRoot is null)
+                return;
+            List.ScrollIntoView(List.Items[at]);
+            List.UpdateLayout(); // A new or scrolled away item has no container to focus before this.
+            (List.ContainerFromIndex(at) as Control)?.Focus(State);
+        }
+    }
+
+    private static MenuFlyout? s_openMenu;
+    private static FocusedRow? s_focusedRow;
+
+    /// <summary>
+    /// For menu items that take things out of the list the menu is for: does it once the menu has
+    /// closed, and then puts the focus on the item that took the place of the one removed.
+    /// </summary>
+    public static Action AfterMenu(Action action) => () =>
+    {
+        var queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        if (s_openMenu is not { IsOpen: true } menu)
+        {
+            queue.TryEnqueue(() => action()); // A button's own menu.
+            return;
+        }
+        var row = s_focusedRow;
+        menu.Closed += (_, _) => queue.TryEnqueue(() => // (Once the closing menu has given the focus back.)
+        {
+            action();
+            row?.Restore();
+        });
+    };
+
     // ---------------------------------------------------------------------------------------------
     // Account and power
     // ---------------------------------------------------------------------------------------------
@@ -801,7 +1035,8 @@ internal sealed class MenuContext
     public MenuFlyout PowerMenu(FlyoutPlacementMode placement = FlyoutPlacementMode.Top)
     {
         var menu = new MenuFlyout { Placement = placement };
-        menu.Items.Add(MenuItem("Sleep", "", () => { Hide(); Power.Sleep(); }));
+        if (Power.CanSleep)
+            menu.Items.Add(MenuItem("Sleep", "", () => { Hide(); Power.Sleep(); }));
         menu.Items.Add(MenuItem("Shut down", "", () => { Hide(); Power.ShutDown(); }));
         menu.Items.Add(MenuItem("Restart", "", () => { Hide(); Power.Restart(); }));
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -840,7 +1075,9 @@ internal sealed class MenuContext
     public void OpenShellLocation(string location)
     {
         Hide();
-        Process.Start(new ProcessStartInfo("explorer.exe", location) { UseShellExecute = false })?.Dispose();
+        // Explorer splits its command line at commas, so a path goes in quotes.
+        string argument = Path.IsPathFullyQualified(location) ? $"\"{location}\"" : location;
+        Process.Start(new ProcessStartInfo("explorer.exe", argument) { UseShellExecute = false })?.Dispose();
     }
 
     public void RunProgram(string file, string? arguments = null)
@@ -879,8 +1116,11 @@ internal sealed class MenuContext
         list.CanDragItems = true;
         list.DragItemsStarting += (_, e) =>
         {
-            DraggedItem = e.Items.FirstOrDefault();
-            FillDrag(e.Data, e.Items, reorders);
+            // (Dragging one of several selected items, Items has all of them.)
+            if (!FillDrag(e.Data, e.Items, reorders) && !reorders)
+                e.Cancel = true; // Nothing to drop anywhere: a settings page, a web search.
+            else
+                DraggedItem = e.Items.FirstOrDefault();
         };
         list.DragItemsCompleted += (_, _) => DraggedItem = null;
     }

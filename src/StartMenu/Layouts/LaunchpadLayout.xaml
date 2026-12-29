@@ -38,7 +38,7 @@
             <Grid Width="300" HorizontalAlignment="Center">
                 <TextBox
                     x:Name="SearchBoxElement"
-                    Height="34"
+                    MinHeight="34"
                     Padding="12,6,36,0"
                     AutomationProperties.Name="Search"
                     IsSpellCheckEnabled="False"

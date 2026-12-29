@@ -32,25 +32,25 @@
 
             <!-- Pinned: large icons, like XP's top section. -->
             <DataTemplate x:Key="PinnedTemplate" x:DataType="apps:AppEntry">
-                <Grid Height="44" ColumnSpacing="12">
+                <Grid MinHeight="44" ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="32" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <Image Width="32" Height="32" Source="{x:Bind Icon}" />
-                    <TextBlock Grid.Column="1" VerticalAlignment="Center" FontWeight="SemiBold" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="NameText" Grid.Column="1" VerticalAlignment="Center" FontWeight="SemiBold" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
                 </Grid>
             </DataTemplate>
 
             <!-- Most used: smaller. -->
             <DataTemplate x:Key="RecentTemplate" x:DataType="apps:AppEntry">
-                <Grid Height="36" ColumnSpacing="12">
+                <Grid MinHeight="36" ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="24" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <Image Width="24" Height="24" Source="{x:Bind Icon}" />
-                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="NameText" Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
                 </Grid>
             </DataTemplate>
 
@@ -89,7 +89,7 @@
             <Grid Grid.Column="2" Width="190" VerticalAlignment="Center">
                 <TextBox
                     x:Name="SearchBoxElement"
-                    Height="32"
+                    MinHeight="32"
                     Padding="10,5,32,0"
                     AutomationProperties.Name="Search"
                     IsSpellCheckEnabled="False"
@@ -169,7 +169,7 @@
                         <Rectangle Height="1" Margin="16,0" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
                         <Button
                             x:Name="AllProgramsButton"
-                            Height="40"
+                            MinHeight="40"
                             Margin="6,4"
                             Padding="10,0"
                             HorizontalAlignment="Stretch"
@@ -190,10 +190,13 @@
                 </Grid>
             </Border>
 
-            <StackPanel x:Name="LinksPanel" Grid.Column="1" Spacing="1" />
+            <!-- Scrolls when the menu is too short for all of it. The 4 px out and in again leave room for the links' focus frames. -->
+            <ScrollViewer x:Name="PlacesScroll" Grid.Column="1" Margin="-4" Padding="4" VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="LinksPanel" Spacing="1" />
+            </ScrollViewer>
         </Grid>
 
-        <controls:SearchResultsView x:Name="SearchView" Grid.Row="1" Padding="0,8,0,0" Visibility="Collapsed" />
+        <controls:SearchResultsView x:Name="SearchView" Grid.Row="1" Margin="0,8,0,0" Visibility="Collapsed" />
 
         <!-- Bottom bar -->
         <Grid
@@ -230,7 +233,7 @@
                 x:Name="PowerButton"
                 Grid.Column="2"
                 Padding="10,6"
-                AutomationProperties.Name="Power"
+                AutomationProperties.Name="Shut down"
                 Background="Transparent"
                 BorderThickness="0">
                 <StackPanel Orientation="Horizontal" Spacing="8">

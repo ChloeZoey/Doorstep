@@ -25,7 +25,7 @@
             <Grid>
                 <TextBox
                     x:Name="SearchBoxElement"
-                    Height="36"
+                    MinHeight="36"
                     Padding="40,7,12,0"
                     AutomationProperties.Name="Search"
                     CornerRadius="8"

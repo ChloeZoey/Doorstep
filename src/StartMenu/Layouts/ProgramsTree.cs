@@ -43,7 +43,7 @@ internal sealed class ProgramFolder(string name, string relativePath = "")
 {
     public string Name { get; } = name;
 
-    /// <summary>Its path below Start Menu\Programs, e.g. "Accessories\System Tools".</summary>
+    /// <summary>Its path on disk below Start Menu\Programs, e.g. "Accessories\System Tools".</summary>
     public string RelativePath { get; } = relativePath;
     public SortedDictionary<string, ProgramFolder> Folders { get; } = new(StringComparer.CurrentCultureIgnoreCase);
     public List<AppEntry> Apps { get; } = [];
@@ -68,10 +68,18 @@ internal sealed class ProgramsTree
     /// <summary>Rows currently visible, for a ListView. Expanding a folder inserts its rows.</summary>
     public ObservableCollection<ProgramRow> Rows { get; } = [];
 
-    /// <summary>Shortcut name → folder path below Programs (e.g. "Accessories"). Read on a background thread.</summary>
-    public static Dictionary<string, string> ReadShortcutFolders()
+    /// <summary>
+    /// The Start Menu folders. By shortcut name, as Windows shows it: its folder's path below
+    /// Programs, e.g. "Accessories". And by such a path: that folder's name in the user's language,
+    /// if that isn't English, which they have on disk. Read on a background thread.
+    /// </summary>
+    public static (Dictionary<string, string> Shortcuts, Dictionary<string, string> FolderNames) ReadShortcutFolders()
     {
         var map = new Dictionary<string, string>(StringComparer.CurrentCultureIgnoreCase);
+        var folderNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // (In English some have two: "Administrative Tools" is shown as "Windows Tools", which is
+        // also an app beside it. The one on disk says more.)
+        bool translated = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "en";
         string[] roots =
         [
             Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),
@@ -81,6 +89,7 @@ internal sealed class ProgramsTree
         {
             if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
                 continue;
+            var names = new Dictionary<string, LocalizedNames>(StringComparer.OrdinalIgnoreCase); // By folder.
             try
             {
                 foreach (string file in Directory.EnumerateFiles(root, "*.*", new EnumerationOptions
@@ -96,7 +105,22 @@ internal sealed class ProgramsTree
                     string folder = Path.GetRelativePath(root, Path.GetDirectoryName(file)!);
                     if (folder == "." || folder.StartsWith("Startup", StringComparison.OrdinalIgnoreCase))
                         continue;
-                    map.TryAdd(Path.GetFileNameWithoutExtension(file), folder);
+                    if (!names.TryGetValue(folder, out var shown))
+                    {
+                        // This folder's names, and those of the ones it's in.
+                        for (string path = folder; path.Length > 0; path = Path.GetDirectoryName(path) ?? "")
+                        {
+                            if (!names.TryAdd(path, LocalizedNames.Read(Path.Combine(root, path))))
+                                break;
+                            if (translated && names[path].Folder is { } folderName)
+                                folderNames.TryAdd(path, folderName);
+                        }
+                        shown = names[folder];
+                    }
+                    string name = shown.Of(Path.GetFileName(file));
+                    // The same name in two folders ("Uninstall"): both, and AppListing picks the right one.
+                    if (!map.TryAdd(name, folder) && !map[name].Split('|').Contains(folder, StringComparer.CurrentCultureIgnoreCase))
+                        map[name] += "|" + folder;
                 }
             }
             catch (Exception ex)
@@ -104,28 +128,40 @@ internal sealed class ProgramsTree
                 Storage.ErrorLog.Write("Programs folders", ex);
             }
         }
-        return map;
+        return (map, folderNames);
     }
 
     /// <summary>
     /// The folder on disk: this user's copy if there is one, else the one for all users. (The
-    /// menu shows the two merged.)
+    /// menu shows the two merged.) Null for a folder that's only in our menu, like Tools.
     /// </summary>
-    public static string FolderPath(string relativePath)
+    public static string? FolderPath(string relativePath)
     {
-        string user = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), relativePath);
-        return Directory.Exists(user)
-            ? user
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), relativePath);
+        // Windows 7's tree has real folders, like Administrative Tools, inside our own Tools.
+        const string tools = AppListing.ToolsSection + "\\";
+        string[] names = relativePath.StartsWith(tools, StringComparison.CurrentCultureIgnoreCase)
+            ? [relativePath, relativePath[tools.Length..]]
+            : [relativePath];
+        foreach (string name in names)
+        {
+            foreach (var root in new[] { Environment.SpecialFolder.Programs, Environment.SpecialFolder.CommonPrograms })
+            {
+                string path = Path.Combine(Environment.GetFolderPath(root), name);
+                if (Path.IsPathFullyQualified(path) && Directory.Exists(path))
+                    return path;
+            }
+        }
+        return null;
     }
 
     /// <summary>
     /// Rebuild from the app list, keeping which folders are open. <paramref name="pathOf"/> gives
     /// each app's folder ("" for the top; null leaves it out): see AppListing.TreePath.
     /// </summary>
+    /// <param name="nameOf">The name shown for a folder path: see AppListing.FolderName.</param>
     /// <param name="lastFolder">A top-level folder to put after the others (Windows 7's Tools).</param>
-    public void Build(IEnumerable<AppEntry> apps, Func<AppEntry, string?> pathOf, bool foldersFirst = false,
-        string? lastFolder = null)
+    public void Build(IEnumerable<AppEntry> apps, Func<AppEntry, string?> pathOf, Func<string, string> nameOf,
+        bool foldersFirst = false, string? lastFolder = null)
     {
         _foldersFirst = foldersFirst;
         _lastFolder = lastFolder;
@@ -138,13 +174,14 @@ internal sealed class ProgramsTree
             var folder = root;
             if (pathOf(app) is not { } path)
                 continue;
+            string at = "";
+            foreach (string part in path.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
             {
-                foreach (string part in path.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    if (!folder.Folders.TryGetValue(part, out var child))
-                        folder.Folders[part] = child = new ProgramFolder(part, Path.Combine(folder.RelativePath, part));
-                    folder = child;
-                }
+                at = Path.Combine(at, part);
+                string name = nameOf(at);
+                if (!folder.Folders.TryGetValue(name, out var child))
+                    folder.Folders[name] = child = new ProgramFolder(name, at);
+                folder = child;
             }
             folder.Apps.Add(app);
         }

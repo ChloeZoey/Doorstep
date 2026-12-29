@@ -33,9 +33,45 @@ internal static class AppCategories
         ("microsoft office", "Office"), ("development", "Development"), ("visual studio", "Development"),
     ];
 
+    // Windows' own programs, whose names are different in each language: by the start of their app
+    // ID, or the file they start. (Other makers' names are mostly the same everywhere.)
+    private static readonly (string Category, string[] Ids)[] WindowsApps =
+    [
+        ("Internet", ["Microsoft.OutlookForWindows", "microsoft.windowscommunicationsapps", "Microsoft.YourPhone", "MicrosoftCorporationII.QuickAssist", "Microsoft.Windows.RemoteDesktop", "Microsoft.Office.OcPubMgr."]),
+        ("Office", ["Microsoft.WindowsNotepad", "Microsoft.MicrosoftStickyNotes", "Microsoft.Todos", "Microsoft.MicrosoftJournal", "notepad.exe", "wordpad.exe"]),
+        ("Graphics", ["Microsoft.Paint", "Microsoft.MSPaint", "Microsoft.Windows.Photos", "Microsoft.ScreenSketch", "Microsoft.WindowsCamera", "Microsoft.Microsoft3DViewer", "mspaint.exe", "snippingtool.exe"]),
+        ("Multimedia", ["Microsoft.ZuneMusic", "Microsoft.ZuneVideo", "Microsoft.WindowsSoundRecorder", "Microsoft.Windows.MediaPlayer32"]),
+        ("Development", ["Microsoft.WindowsTerminal", "Microsoft.Windows.DevHome", "cmd.exe", "powershell.exe", "powershell_ise.exe"]),
+        ("Games", ["Microsoft.GamingApp", "Microsoft.Xbox", "Microsoft.MicrosoftSolitaireCollection"]),
+        ("System", ["windows.immersivecontrolpanel", "Microsoft.Windows.ControlPanel", "Microsoft.Windows.Explorer", "Microsoft.WindowsStore",
+            "Microsoft.SecHealthUI", "Microsoft.GetHelp", "Microsoft.Getstarted", "Microsoft.Windows.AdministrativeTools", "taskmgr.exe"]),
+    ];
+
+    private static Category? OfWindowsApp(AppEntry app)
+    {
+        string? program = app.HasFileTarget ? Path.GetFileName(app.Record.TargetPath) : null;
+        foreach (var (category, ids) in WindowsApps)
+        {
+            foreach (string id in ids)
+            {
+                bool match = id.EndsWith(".exe", StringComparison.Ordinal)
+                    // (A shortcut that starts cmd.exe with something to run isn't the Command Prompt; its ID says which it is.)
+                    ? id.Equals(program, StringComparison.OrdinalIgnoreCase) && app.ParsingName.EndsWith(id, StringComparison.OrdinalIgnoreCase)
+                    : app.ParsingName.StartsWith(id, StringComparison.OrdinalIgnoreCase);
+                if (match)
+                    return All.First(c => c.Name == category);
+            }
+        }
+        return KnownPrograms.IsAccessibility(app) || KnownPrograms.IsTool(app) && !app.ParsingName.StartsWith("Microsoft.Office.", StringComparison.OrdinalIgnoreCase) ||
+            app.HasFileTarget && app.Record.TargetPath!.EndsWith(".msc", StringComparison.OrdinalIgnoreCase)
+                ? All.First(c => c.Name == "System") : null;
+    }
+
     /// <summary>The app's category. <paramref name="folder"/> is its Start menu folder, if known.</summary>
     public static Category Of(AppEntry app, string? folder = null)
     {
+        if (OfWindowsApp(app) is { } known)
+            return known;
         string name = app.Name.ToLowerInvariant();
         // Phrases before single words ("Voice access" is about accessibility, not Microsoft
         // Access), and categories in order ("Outlook" is mail before it's Office).

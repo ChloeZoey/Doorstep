@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include <ole2.h>
+#include <ShObjIdl.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 
@@ -43,6 +44,20 @@ struct CoTaskString
     const wchar_t* get() const { return (value && *value) ? value : nullptr; }
 };
 
+struct NoCaseLess
+{
+    bool operator()(const std::wstring& a, const std::wstring& b) const { return _wcsicmp(a.c_str(), b.c_str()) < 0; }
+};
+
+// On another computer. Touching a file there can wait many seconds if it's switched off or the VPN
+// is down. GetDriveType itself doesn't go to the network.
+inline bool IsRemotePath(const std::wstring& path)
+{
+    if (path.starts_with(L"\\\\"))
+        return !path.starts_with(L"\\\\?\\") && !path.starts_with(L"\\\\.\\");
+    return path.size() > 2 && path[1] == L':' && GetDriveTypeW(path.substr(0, 2).append(L"\\").c_str()) == DRIVE_REMOTE;
+}
+
 inline std::wstring HashName(const wchar_t* text)
 {
     uint64_t hash = 14695981039346656037ull;  // FNV-1a, case-insensitive.
@@ -77,6 +92,57 @@ inline WICBitmapAlphaChannelOption DetectAlphaMode(HBITMAP bitmap)
         }
     }
     return WICBitmapUsePremultipliedAlpha;
+}
+
+// Asked for a bigger icon than a program has, Windows returns the small one in the middle of an
+// empty picture with a thin grey frame around it. Its marks: a faint, even line along the edge
+// (stronger or weaker with the size), and nothing at all a little further in.
+inline bool IsSmallIconInFrame(HBITMAP bitmap)
+{
+    DIBSECTION dib{};
+    if (GetObjectW(bitmap, sizeof(dib), &dib) != sizeof(dib) || !dib.dsBm.bmBits || dib.dsBm.bmBitsPixel != 32)
+        return false;
+    const LONG size = dib.dsBm.bmWidth;
+    if (size != dib.dsBm.bmHeight || size < 48)
+        return false;
+    const auto alpha = [&](LONG x, LONG y) {
+        return static_cast<const BYTE*>(dib.dsBm.bmBits)[y * dib.dsBm.bmWidthBytes + x * 4 + 3];
+    };
+    // The same faint line all the way round, in the outer two rings of pixels (not the corners).
+    const LONG corner = size / 14;
+    for (LONG ring = 0; ring < 2; ++ring)
+    {
+        const BYTE line = alpha(size / 2, ring);
+        if (line == 0 || line > 0x60)
+            return false;
+        const LONG last = size - 1 - ring;
+        for (LONG i = corner; i < size - corner; ++i)
+        {
+            for (const BYTE edge : {alpha(i, ring), alpha(i, last), alpha(ring, i), alpha(last, i)})
+            {
+                if (edge < line - 8 || edge > line + 8)
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
+// The item's icon, at most size pixels: smaller if the program has no icon that big.
+inline HRESULT GetIconBitmap(IShellItemImageFactory* factory, int size, HBITMAP* bitmap)
+{
+    HRESULT hr = factory->GetImage(SIZE{size, size}, SIIGBF_ICONONLY, bitmap);
+    for (const int smaller : {48, 32})
+    {
+        if (FAILED(hr) || !*bitmap || size <= smaller || !IsSmallIconInFrame(*bitmap))
+            break;
+        HBITMAP exact = nullptr;
+        if (FAILED(factory->GetImage(SIZE{smaller, smaller}, SIIGBF_ICONONLY, &exact)) || !exact)
+            break;
+        DeleteObject(*bitmap);
+        *bitmap = exact;
+    }
+    return SUCCEEDED(hr) && !*bitmap ? E_FAIL : hr;
 }
 
 inline HRESULT SaveBitmapAsPng(IWICImagingFactory* wic, HBITMAP bitmap, const std::wstring& path)

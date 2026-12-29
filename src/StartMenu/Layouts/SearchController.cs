@@ -25,6 +25,7 @@ internal sealed class SearchController
     private List<SearchResult>? _fileResults;
     private int _generation;
     private bool _selectionMoved;
+    private bool? _pendingEnter; // Enter came before the file results did; true for elevated.
     private string? _lastAnnouncement;
 
     public SearchController(MenuContext context, TextBox box, SearchResultsView view)
@@ -73,8 +74,13 @@ internal sealed class SearchController
     {
         _fileSearchTimer.Stop();
         _generation++;
+        _pendingEnter = null;
+        _lastAnnouncement = null; // The same search is announced again next time.
         _box.Text = string.Empty;
     }
+
+    private bool WaitingForFiles =>
+        _fileResults is null && _instant is { } instant && SearchEngine.WantsFiles(instant, _context.S.Search);
 
     /// <summary>Enter, Up and Down while results show. Returns true if handled.</summary>
     public bool HandleKey(VirtualKey key, bool elevate)
@@ -85,11 +91,17 @@ internal sealed class SearchController
         switch (key)
         {
             case VirtualKey.Enter:
-                if ((list.SelectedItem ?? _results.FirstOrDefault()) is SearchResult result)
+                var result = (list.SelectedItem ?? _results.FirstOrDefault()) as SearchResult;
+                // Nothing found yet (or only the web search, which files go before): open the
+                // first result once the files are in.
+                if (WaitingForFiles && !_selectionMoved && result is null or { Kind: ResultKind.Web })
+                    _pendingEnter = elevate;
+                else if (result is not null)
                     _context.Activate(result, elevate);
                 return true;
             case VirtualKey.Down:
             case VirtualKey.Up:
+                _pendingEnter = null;
                 if (_results.Count > 0)
                 {
                     int delta = key == VirtualKey.Down ? 1 : -1;
@@ -116,6 +128,7 @@ internal sealed class SearchController
             _instant = SearchEngine.RunInstant(_box.Text, _context.Catalog.Apps, _context.State.LaunchCount, s.Search, settingsApp);
             _fileResults = null;
             _selectionMoved = false;
+            _pendingEnter = null;
             Show();
 
             _fileSearchTimer.Stop();
@@ -133,21 +146,27 @@ internal sealed class SearchController
         int generation = _generation;
         if (_instant is not { } instant)
             return;
+        List<SearchResult>? files = null;
         try
         {
-            var files = await _context.Search.SearchFilesAsync(instant.Query, _context.S.Search.MaxFileResults);
-            if (generation != _generation || !IsActive)
-                return;
-            _fileResults = files ?? [];
-            Show();
+            files = await _context.Search.SearchFilesAsync(instant.Query, _context.S.Search.MaxFileResults);
         }
         catch (OperationCanceledException)
         {
-            // Superseded by a newer query.
+            return; // Superseded by a newer query.
         }
         catch (Exception ex)
         {
             ErrorLog.Write("File search", ex);
+        }
+        if (generation != _generation || !IsActive)
+            return;
+        _fileResults = files ?? [];
+        Show();
+        if (_pendingEnter is { } elevate)
+        {
+            _pendingEnter = null;
+            HandleKey(VirtualKey.Enter, elevate);
         }
     }
 
@@ -164,7 +183,7 @@ internal sealed class SearchController
             _results = groups.SelectMany(g => g).ToList();
             int index = keepKey is null ? 0 : Math.Max(0, _results.FindIndex(r => r.Key == keepKey));
 
-            bool waitingForFiles = _fileResults is null && SearchEngine.WantsFiles(instant, _context.S.Search);
+            bool waitingForFiles = WaitingForFiles;
             string emptyText = waitingForFiles ? string.Empty : $"No results for “{instant.Query}”.";
             _view.Show(groups, index, _results.Count, emptyText);
 

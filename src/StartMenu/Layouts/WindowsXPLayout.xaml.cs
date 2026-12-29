@@ -54,6 +54,8 @@ public sealed partial class WindowsXPLayout : UserControl, IStartLayout
         context.AttachDrag(PinnedList, reorders: true);
         context.AttachFolderDrop(PinnedList);
         context.AttachDrag(RecentList);
+        Windows7Layout.AttachNameTips(PinnedList);
+        Windows7Layout.AttachNameTips(RecentList);
         BuildLinks();
         ApplySettings();
         ShowUser();
@@ -63,6 +65,7 @@ public sealed partial class WindowsXPLayout : UserControl, IStartLayout
 
     public FrameworkElement View => this;
     public TextBox SearchBox => SearchBoxElement;
+    public FrameworkElement? BottomControls => SearchView.Visibility == Visibility.Visible ? FooterBar : AllProgramsButton;
 
     public void Detach()
     {
@@ -86,6 +89,7 @@ public sealed partial class WindowsXPLayout : UserControl, IStartLayout
         _allPrograms.Close();
         UpdatePanes();
         ProgramsScroller.ChangeView(null, 0, null, disableAnimation: true);
+        PlacesScroll.ChangeView(null, 0, null, disableAnimation: true);
     }
 
     public bool HandleEscape() => false;
@@ -141,7 +145,7 @@ public sealed partial class WindowsXPLayout : UserControl, IStartLayout
     private Task RebuildTreeAsync()
     {
         if (!_detached)
-            _programs.Build(_context.Catalog.Apps, _context.Catalog.Listing.TreePath, _context.Catalog.Listing.FoldersFirst);
+            _programs.Build(_context.Catalog.Apps, _context.Catalog.Listing.TreePath, _context.Catalog.Listing.FolderName, _context.Catalog.Listing.FoldersFirst);
         return Task.CompletedTask;
     }
 
@@ -158,14 +162,14 @@ public sealed partial class WindowsXPLayout : UserControl, IStartLayout
         var folders = new List<CascadeItem>();
         foreach (var child in folder.Folders.Values)
         {
-            string path = ProgramsTree.FolderPath(child.RelativePath);
+            string? path = ProgramsTree.FolderPath(child.RelativePath); // (Other tools isn't on disk.)
             folders.Add(new CascadeItem
             {
                 Text = child.Name,
                 Glyph = "",
                 Children = () => MenuItems(child),
                 DragItem = path,
-                ContextMenu = (target, point) => _context.ShowFileMenu(path, isFolder: true, target, point,
+                ContextMenu = path is null ? null : (target, point) => _context.ShowFileMenu(path, isFolder: true, target, point,
                     open: () => _context.OpenShellLocation(path)),
             });
         }

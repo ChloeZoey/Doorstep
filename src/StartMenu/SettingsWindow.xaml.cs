@@ -3,6 +3,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
 using Doorstep.Native;
@@ -97,7 +98,15 @@ public sealed partial class SettingsWindow : Window
             ThemeMode.Dark => ElementTheme.Dark,
             _ => ElementTheme.Default,
         };
+        // The minimize, maximize and close buttons too, which otherwise go by Windows' own setting.
+        AppWindow.TitleBar.PreferredTheme = s.Appearance.Theme switch
+        {
+            ThemeMode.Light => TitleBarTheme.Light,
+            ThemeMode.Dark => TitleBarTheme.Dark,
+            _ => TitleBarTheme.UseDefaultAppMode,
+        };
 
+        var focused = FocusedElement();
         Sections.Children.Clear();
         _matches = 0;
         PageTitle.Text = _query is null ? _pageTitle : $"Results for “{_query}”";
@@ -110,7 +119,7 @@ public sealed partial class SettingsWindow : Window
                 IsClosable = false,
                 Severity = InfoBarSeverity.Error,
                 Title = "settings.json couldn't be loaded",
-                Message = $"{error} The last valid settings are still in use.",
+                Message = error,
                 Margin = new Thickness(0, 12, 0, 0),
             });
         }
@@ -121,7 +130,7 @@ public sealed partial class SettingsWindow : Window
             "Acrylic matches the Windows Start menu. Mica is tinted by your wallpaper instead of what's behind the menu.",
             "",
             Combo(["Acrylic", "Acrylic (thin)", "Mica", "Mica Alt", "Solid"], (int)s.Appearance.Backdrop,
-                i => Set(x => x.Appearance.Backdrop = (BackdropKind)i)));
+                i => SetAndRebuild(x => x.Appearance.Backdrop = (BackdropKind)i)));
 
         bool isAcrylic = s.Appearance.Backdrop is BackdropKind.Acrylic or BackdropKind.AcrylicThin;
         var tintSlider = new Slider
@@ -133,20 +142,24 @@ public sealed partial class SettingsWindow : Window
             Value = Math.Round((s.Appearance.TintOpacity ?? 0.5) * 100),
             IsEnabled = s.Appearance.TintOpacity is not null,
         };
-        tintSlider.ValueChanged += (_, e) => Set(x => x.Appearance.TintOpacity = e.NewValue / 100);
+        tintSlider.ValueChanged += (_, e) =>
+        {
+            double tint = e.NewValue / 100;
+            Set(x => x.Appearance.TintOpacity = tint);
+        };
         Card("Custom tint strength", "Override how strongly acrylic tints what's behind the menu.", "",
             Toggle(s.Appearance.TintOpacity is not null, on =>
             {
-                tintSlider.IsEnabled = on;
-                Set(x => x.Appearance.TintOpacity = on ? tintSlider.Value / 100 : null);
+                double? tint = on ? tintSlider.Value / 100 : null;
+                SetAndRebuild(x => x.Appearance.TintOpacity = tint);
             }),
             enabled: isAcrylic);
         Card("Tint strength", "Lower is more see-through.", null, tintSlider, enabled: isAcrylic, indent: true);
 
         Card("Theme", null, "",
             Combo(["Use Windows setting", "Light", "Dark"], (int)s.Appearance.Theme,
-                i => Set(x => x.Appearance.Theme = (ThemeMode)i)));
-        Card("Corners", null, "",
+                i => SetAndRebuild(x => x.Appearance.Theme = (ThemeMode)i)));
+        Card("Corners", Unless(Fills, null), "",
             Combo(["Rounded", "Slightly rounded", "Square"], (int)s.Appearance.Corners,
                 i => Set(x => x.Appearance.Corners = (CornerStyle)i)));
 
@@ -210,33 +223,39 @@ public sealed partial class SettingsWindow : Window
         Card("One app per folder",
             "Show only each program folder's main app, like 7-Zip File Manager for 7-Zip. Its other shortcuts are under \"More from\" when you right-click it.",
             "", Toggle(s.Layout.OneAppPerFolder, on => Set(x => x.Layout.OneAppPerFolder = on)));
-        Card("Folders", "Where folders go in app lists that have them (Windows XP, Windows 7 and Plasma styles).", "",
+        Card("Folders", "Where folders go in app lists that have them (Windows XP and Windows 7 styles).", "",
             Combo(["At the end", "At the start"], s.Layout.FoldersFirst ? 1 : 0, i => Set(x => x.Layout.FoldersFirst = i == 1)));
 
         // Position --------------------------------------------------------------------------------
         Header("Position");
-        Card("Placement", null, "",
+        Card("Placement", Unless(Fills, null), "",
             Combo(["Follow taskbar alignment", "Center", "Left", "Right", "At the mouse pointer"], (int)s.Position.Placement,
                 i => Set(x => x.Position.Placement = (MenuPlacement)i)));
         Card("Monitor", "Used when opening with the keyboard. Clicking a Start button always opens on that monitor.", "",
             Combo(["Where the active window is", "Where the mouse pointer is", "Primary monitor"], (int)s.Position.Monitor,
                 i => Set(x => x.Position.Monitor = (MonitorChoice)i)));
-        Card("Distance from screen edges", "In pixels at 100% display scaling.", "",
+        Card("Distance from screen edges", Unless(Fills, "In pixels at 100% display scaling."), "",
             Number(s.Position.Margin, 0, 64, 1, v => Set(x => x.Position.Margin = v)));
 
         // Recommended -----------------------------------------------------------------------------
         Page("recommended", "Recommended");
-        Card("Show Recommended", "Below your pinned apps.", "",
+        Card("Show Recommended", Unless(s.Layout.Style != MenuStyle.Windows11, "Below your pinned apps."), "",
             Toggle(s.Layout.ShowRecommended, on => SetAndRebuild(x => x.Layout.ShowRecommended = on)));
-        bool recommendedOn = s.Layout.ShowRecommended;
-        Card("Recently opened files", "From the Windows Recent items list.", "",
-            Toggle(s.Recommended.RecentFiles, on => Set(x => x.Recommended.RecentFiles = on)), enabled: recommendedOn, indent: true);
-        Card("Recently installed apps", "Until you open them, or for the number of days below.", "",
-            Toggle(s.Recommended.NewApps, on => Set(x => x.Recommended.NewApps = on)), enabled: recommendedOn, indent: true);
-        Card("Days an app counts as new", null, null,
-            Number(s.Recommended.NewAppDays, 1, 60, 1, v => Set(x => x.Recommended.NewAppDays = (int)v)), enabled: recommendedOn, indent: true);
-        Card("Number of items", null, null,
-            Number(s.Recommended.Count, 2, 24, 2, v => Set(x => x.Recommended.Count = (int)v)), enabled: recommendedOn, indent: true);
+        // Other styles list these too, whether or not Windows 11's section is shown.
+        string? ForRecent(string? description, bool usedHere) =>
+            s.Layout.Style == MenuStyle.Windows11 && !s.Layout.ShowRecommended
+                ? $"{description} Not used while Show Recommended is off.".TrimStart()
+                : Unless(!usedHere, description);
+        bool listsFiles = s.Layout.Style is MenuStyle.Windows11 or MenuStyle.WindowsXP or MenuStyle.Launchpad or MenuStyle.Plasma;
+        bool listsApps = listsFiles && s.Layout.Style != MenuStyle.Plasma; // Its History has only files.
+        Card("Recently opened files", ForRecent("From the Windows Recent items list.", listsFiles), "",
+            Toggle(s.Recommended.RecentFiles, on => Set(x => x.Recommended.RecentFiles = on)), indent: true);
+        Card("Recently installed apps", ForRecent("Until you open them, or for the number of days below.", listsApps), "",
+            Toggle(s.Recommended.NewApps, on => Set(x => x.Recommended.NewApps = on)), indent: true);
+        Card("Days an app counts as new", ForRecent(null, listsApps), null,
+            Number(s.Recommended.NewAppDays, 1, 60, 1, v => Set(x => x.Recommended.NewAppDays = (int)v)), indent: true);
+        Card("Number of items", ForRecent(null, listsFiles), null,
+            Number(s.Recommended.Count, 2, 24, 2, v => Set(x => x.Recommended.Count = (int)v)), indent: true);
 
         // Search ----------------------------------------------------------------------------------
         Page("search", "Search");
@@ -272,20 +291,26 @@ public sealed partial class SettingsWindow : Window
             var urlBox = new TextBox { Text = s.Search.WebSearchUrl, Width = 320, IsEnabled = s.Search.Web };
             urlBox.LostFocus += (_, _) =>
             {
-                if (urlBox.Text != _settings.Current.Search.WebSearchUrl)
-                    Set(x => x.Search.WebSearchUrl = urlBox.Text.Trim());
+                string address = urlBox.Text.Trim();
+                bool valid = SearchSettings.IsSearchAddress(address);
+                urlBox.Description = valid ? null : Caption("Not saved: it has to start with https:// or http:// and have %s in it.");
+                if (valid && address != _settings.Current.Search.WebSearchUrl)
+                    Set(x => x.Search.WebSearchUrl = address);
             };
             Card("Search address", "%s is replaced by what you typed.", null, urlBox, enabled: s.Search.Web, indent: true);
         }
 
         // Footer ----------------------------------------------------------------------------------
         Page("footer", "Folders and account");
-        Card("Show account name", null, "",
+        bool hasFooter = s.Layout.Style is MenuStyle.Windows11 or MenuStyle.Reimagined or MenuStyle.Launchpad;
+        Card("Show account name", Unless(!hasFooter, null), "",
             Toggle(s.Footer.ShowUserName, on => Set(x => x.Footer.ShowUserName = on)));
         Header("Folders next to the power button");
+        if (ShowingWholePage && Unless(!hasFooter, null) is { } note)
+            Sections.Children.Add(Caption(note)); // Once, rather than on every folder.
         foreach (var folder in Enum.GetValues<FooterFolder>())
         {
-            Card(Layouts.MenuContext.FolderDisplayName(folder), null, null,
+            Card(Layouts.MenuContext.FolderDisplayName(folder), _query is null ? null : Unless(!hasFooter, null), null,
                 Toggle(s.Footer.Folders.Contains(folder), on => Set(x =>
                 {
                     x.Footer.Folders.Remove(folder);
@@ -365,6 +390,40 @@ public sealed partial class SettingsWindow : Window
 
         if (_query is not null && _matches == 0)
             Sections.Children.Add(Caption("No settings match. Try a different word."));
+        RestoreFocus(focused);
+    }
+
+    /// <summary>Launchpad covers the whole screen.</summary>
+    private bool Fills => _settings.Current.Layout.Style == MenuStyle.Launchpad;
+
+    /// <summary>A card's description, with a note if the setting does nothing in the current menu style.</summary>
+    private string? Unless(bool unused, string? description) =>
+        unused ? $"{description} The {StyleNames[(int)_settings.Current.Layout.Style]} style doesn't use this.".TrimStart() : description;
+
+    // Building the page anew removes the control that was just used, and the keyboard focus with it.
+    // So it goes back to the same card, or the nearest one if that's gone (an app that was unhidden).
+
+    private (int Index, string? Card, FocusState State)? FocusedElement()
+    {
+        if (Root.XamlRoot is not { } root || FocusManager.GetFocusedElement(root) is not DependencyObject focused)
+            return null;
+        var state = (focused as Control)?.FocusState ?? FocusState.Programmatic;
+        for (var element = focused; element is not null; element = VisualTreeHelper.GetParent(element))
+            if (element is UIElement child && Sections.Children.IndexOf(child) is >= 0 and var index)
+                return (index, (child as SettingsCard)?.Title, state == FocusState.Unfocused ? FocusState.Programmatic : state);
+        return null;
+    }
+
+    private void RestoreFocus((int Index, string? Card, FocusState State)? focused)
+    {
+        if (focused is not var (index, card, state))
+            return;
+        Sections.UpdateLayout(); // The new controls can't take the focus before this.
+        var nearest = Sections.Children.Select((element, i) => (Element: element, Distance: Math.Abs(i - index)))
+            .OrderBy(e => card is not null && (e.Element as SettingsCard)?.Title == card ? 0 : 1).ThenBy(e => e.Distance);
+        foreach (var (element, _) in nearest)
+            if (element is GridView picker ? picker.Focus(state) : element is SettingsCard other && other.FocusControl(state))
+                return;
     }
 
     /// <summary>
@@ -664,6 +723,18 @@ public sealed partial class SettingsWindow : Window
             return;
         _page = key;
         _pageTitle = item.Content as string ?? key;
+        ShowPage();
+    }
+
+    // The highlighted category can be clicked too: the selection doesn't change, but it ends a search.
+    private void OnNavItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+    {
+        if (_query is not null && args.InvokedItemContainer is { Tag: string key } && key == _page)
+            ShowPage();
+    }
+
+    private void ShowPage()
+    {
         if (_query is not null)
         {
             _query = null;
@@ -676,7 +747,7 @@ public sealed partial class SettingsWindow : Window
     private void OnFindTextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         // Any reason counts (typing, paste, screen-reader edits); clearing the box from
-        // OnNavSelectionChanged comes back here with _query already null and stops below.
+        // ShowPage comes back here with _query already null and stops below.
         string text = sender.Text.Trim();
         string? query = text.Length == 0 ? null : text;
         if (query == _query)
@@ -703,8 +774,12 @@ public sealed partial class SettingsWindow : Window
             AddHeader(text);
     }
 
-    private void AddHeader(string text) =>
-        Sections.Children.Add(new TextBlock { Text = text, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(1, 24, 0, 6) });
+    private void AddHeader(string text, double space = 24)
+    {
+        var header = new TextBlock { Text = text, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(1, space, 0, 6) };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHeadingLevel(header, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
+        Sections.Children.Add(header);
+    }
 
     private void Card(string title, string? description, string? glyph, FrameworkElement control,
         bool enabled = true, bool indent = false, string? imagePath = null)
@@ -723,7 +798,7 @@ public sealed partial class SettingsWindow : Window
                 if (_matches > 0 || Sections.Children.Count > 0)
                     AddHeader(_buildingTitle);
                 else
-                    Sections.Children.Add(new TextBlock { Text = _buildingTitle, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(1, 0, 0, 6) });
+                    AddHeader(_buildingTitle, space: 0);
                 _buildingTitleShown = true;
             }
             _matches++;
@@ -756,10 +831,21 @@ public sealed partial class SettingsWindow : Window
         combo.SelectedIndex = selected;
         combo.SelectionChanged += (_, _) =>
         {
-            if (combo.SelectedIndex >= 0)
-                onChange(combo.SelectedIndex);
+            // Picked from the open list: wait until that has closed and given the focus back to the
+            // box. A change can build the page anew, which keeps the focus only if it's on the page.
+            if (!combo.IsDropDownOpen)
+                Apply();
         };
+        combo.DropDownClosed += (_, _) => Apply();
         return combo;
+
+        void Apply()
+        {
+            if (combo.SelectedIndex < 0 || combo.SelectedIndex == selected)
+                return;
+            selected = combo.SelectedIndex;
+            onChange(selected);
+        }
     }
 
     private static ToggleSwitch Toggle(bool isOn, Action<bool> onChange)

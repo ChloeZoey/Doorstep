@@ -31,12 +31,14 @@ internal sealed class CascadeItem
 
 /// <summary>
 /// Cascading menus like Windows XP's All Programs: a list too tall for the screen continues in
-/// a new column beside it instead of scrolling, and folders open submenus to the side. Drawn
-/// like Windows 11 menus. (MenuFlyout can only scroll.)
+/// a new column beside it instead of scrolling, and folders open submenus to the side. Only
+/// more columns than the screen is wide scroll, sideways. Drawn like Windows 11 menus.
+/// (MenuFlyout can only scroll.)
 /// </summary>
 internal sealed class CascadeMenu
 {
-    private const double ItemHeight = 32;
+    private const double ColumnWidth = 240;   // About what a column takes; it depends on the names.
+    private const double ScrollBarHeight = 12;
     private const double ChromeHeight = 12;   // The menu's padding and border, top and bottom.
     private const double ScreenMargin = 8;
     private static readonly TimeSpan HoverDelay = TimeSpan.FromMilliseconds(300);
@@ -45,6 +47,7 @@ internal sealed class CascadeMenu
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _hoverTimer;
     private readonly List<Level> _levels = [];
     private Button? _hoverTarget;
+    private double _itemHeight = 32; // Taller with Windows' "Text size" turned up.
     private static Style? s_presenterStyle;
 
     /// <summary>
@@ -96,9 +99,12 @@ internal sealed class CascadeMenu
         FlyoutPlacementMode? placement = null)
     {
         Close();
+        _itemHeight = 12 + 20 * _context.TextScale;
         var room = _context.ScreenRoom(anchor);
+        var roomX = _context.ScreenRoomX(anchor);
         OpenLevel(anchor, items, depth: 0,
             maxHeight: (downward ? room.Below : room.Above) - ScreenMargin,
+            maxWidth: roomX.Left + anchor.ActualWidth + roomX.Right - 2 * ScreenMargin,
             placement ?? (downward ? FlyoutPlacementMode.RightEdgeAlignedTop : FlyoutPlacementMode.RightEdgeAlignedBottom));
     }
 
@@ -109,20 +115,33 @@ internal sealed class CascadeMenu
             _levels[0].Hide(); // Its Closed handler closes the submenus.
     }
 
-    private void OpenLevel(FrameworkElement anchor, IReadOnlyList<CascadeItem> items, int depth, double maxHeight,
-        FlyoutPlacementMode placement)
+    /// <summary>
+    /// How many items a column holds, and whether there will be more columns than fit side by
+    /// side: then a row makes way for the scroll bar, which would lie over the last one.
+    /// </summary>
+    private (int PerColumn, bool Scrolls) FitColumns(int count, double maxHeight, double maxWidth)
     {
-        int perColumn = Math.Max(1, (int)Math.Floor((maxHeight - ChromeHeight) / ItemHeight));
+        int rows = Math.Max(1, (int)Math.Floor((maxHeight - ChromeHeight) / _itemHeight));
+        bool scrolls = Math.Ceiling((double)count / rows) * ColumnWidth > maxWidth;
+        return (scrolls ? Math.Max(1, rows - 1) : rows, scrolls);
+    }
+
+    private void OpenLevel(FrameworkElement anchor, IReadOnlyList<CascadeItem> items, int depth, double maxHeight,
+        double maxWidth, FlyoutPlacementMode placement)
+    {
+        var (perColumn, scrolls) = FitColumns(items.Count, maxHeight, maxWidth);
+        var style = new Style(typeof(FlyoutPresenter)) { BasedOn = PresenterStyle() };
+        style.Setters.Add(new Setter(FrameworkElement.MaxWidthProperty, maxWidth));
         var flyout = new Flyout
         {
             Placement = placement,
             ShouldConstrainToRootBounds = false,
-            FlyoutPresenterStyle = PresenterStyle(),
+            FlyoutPresenterStyle = style,
             AreOpenCloseAnimationsEnabled = _context.AnimationsOn,
         };
         var host = new Grid();
         var level = new Level(depth, host) { Flyout = flyout };
-        host.Children.Add(BuildColumns(items, perColumn, level));
+        host.Children.Add(BuildColumns(items, perColumn, scrolls, level));
         flyout.Content = host;
         flyout.Closed += (_, _) => OnLevelClosed(level);
         CloseFrom(depth);
@@ -130,12 +149,13 @@ internal sealed class CascadeMenu
         flyout.ShowAt(anchor);
     }
 
-    private FrameworkElement BuildColumns(IReadOnlyList<CascadeItem> items, int perColumn, Level level)
+    private FrameworkElement BuildColumns(IReadOnlyList<CascadeItem> items, int perColumn, bool scrolls, Level level)
     {
         var columns = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             XYFocusKeyboardNavigation = XYFocusKeyboardNavigationMode.Enabled,
+            Margin = new Thickness(0, 0, 0, scrolls ? ScrollBarHeight : 0),
         };
         if (items.Count == 0)
         {
@@ -203,7 +223,7 @@ internal sealed class CascadeMenu
         {
             Content = grid,
             Tag = item,
-            Height = ItemHeight,
+            Height = _itemHeight,
             Padding = new Thickness(11, 0, 11, 0),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -215,7 +235,8 @@ internal sealed class CascadeMenu
         if (item.IsFolder)
             AutomationProperties.SetItemType(button, "folder");
 
-        button.Click += (_, _) => Activate(button, item, level, focusFirst: false);
+        // (Enter on a folder goes into it, a click leaves the focus here.)
+        button.Click += (_, _) => Activate(button, item, level, focusFirst: button.FocusState == FocusState.Keyboard);
         button.PointerEntered += (_, _) =>
         {
             // Like XP: resting on a folder opens it; resting on anything else closes what's open.
@@ -274,9 +295,12 @@ internal sealed class CascadeMenu
     {
         var children = item.Children!();
         var room = _context.ScreenRoom(from);
-        double full = room.Full - 2 * ScreenMargin;
-        int perColumn = Math.Max(1, (int)Math.Floor((full - ChromeHeight) / ItemHeight));
-        double height = Math.Min(children.Count, perColumn) * ItemHeight + ChromeHeight;
+        var roomX = _context.ScreenRoomX(from);
+        const double Chrome = 5; // The menu's border and padding.
+        // As wide as the roomier side allows, but always enough for one column.
+        double maxWidth = Math.Max(ColumnWidth, Math.Max(roomX.Left, roomX.Right) - ScreenMargin - Chrome);
+        var (perColumn, scrolls) = FitColumns(children.Count, room.Full - 2 * ScreenMargin, maxWidth);
+        double height = Math.Min(children.Count, perColumn) * _itemHeight + ChromeHeight + (scrolls ? ScrollBarHeight : 0);
 
         CloseFrom(parent.Depth + 1);
         if (parent.Sub is not { } sub)
@@ -298,8 +322,9 @@ internal sealed class CascadeMenu
         var (popup, presenter) = sub;
         var host = new Grid();
         var level = new Level(parent.Depth + 1, host) { Popup = popup };
-        host.Children.Add(BuildColumns(children, perColumn, level));
+        host.Children.Add(BuildColumns(children, perColumn, scrolls, level));
         presenter.Content = host;
+        presenter.MaxWidth = maxWidth;
         // A solid surface a shade darker than the menu, with a light edge: the translucent menu
         // material over the menu behind looks the same as that menu, and the apps behind would
         // show through as if they were in it.
@@ -312,7 +337,6 @@ internal sealed class CascadeMenu
             : Windows.UI.Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF));
         // Beside the folder, its first item level with it; up from it if it doesn't fit below,
         // else as low as the screen allows. (Offsets are from the parent menu's corner.)
-        const double Chrome = 5; // The menu's border and padding.
         var at = from.TransformToVisual(parent.Host).TransformPoint(new Windows.Foundation.Point(0, 0));
         double y = height <= room.Below - ScreenMargin ? at.Y - Chrome
             : height <= room.Above - ScreenMargin ? at.Y + from.ActualHeight - height + Chrome
@@ -320,12 +344,11 @@ internal sealed class CascadeMenu
         popup.HorizontalOffset = at.X + from.ActualWidth + Chrome;
         popup.VerticalOffset = y;
         // No room on the right once it has a size: open on the left of the menu instead.
-        var roomX = _context.ScreenRoomX(from);
         // (The new content's size, as the reused presenter may keep its old one.)
         void FitSideways(object sender, SizeChangedEventArgs e)
         {
             host.SizeChanged -= FitSideways;
-            double width = e.NewSize.Width + 2 * Chrome;
+            double width = Math.Min(e.NewSize.Width + 2 * Chrome, maxWidth);
             if (width > roomX.Right - ScreenMargin && roomX.Left > roomX.Right)
                 popup.HorizontalOffset = at.X - width;
         }
@@ -352,6 +375,13 @@ internal sealed class CascadeMenu
                 break;
             case VirtualKey.Left when columnIndex == 0 && level.Depth > 0:
                 CloseToParent(level);
+                e.Handled = true;
+                break;
+            case VirtualKey.Left or VirtualKey.Right:
+                // To the next column. (Left to XAML, a menu that scrolls sideways would only scroll.)
+                FocusManager.TryMoveFocus(
+                    e.Key == VirtualKey.Left ? FocusNavigationDirection.Left : FocusNavigationDirection.Right,
+                    new FindNextElementOptions { SearchRoot = level.Host });
                 e.Handled = true;
                 break;
         }
@@ -417,7 +447,10 @@ internal sealed class CascadeMenu
             CloseFrom(index);
     }
 
-    /// <summary>No size limits or scrolling: the columns decide the size.</summary>
+    /// <summary>
+    /// The columns decide the size, up to the width that each menu sets for itself; past that it
+    /// scrolls sideways (the theme's own setting).
+    /// </summary>
     private static Style PresenterStyle()
     {
         if (s_presenterStyle is not null)
@@ -428,8 +461,6 @@ internal sealed class CascadeMenu
         style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(4)));
         style.Setters.Add(new Setter(ScrollViewer.VerticalScrollModeProperty, ScrollMode.Disabled));
         style.Setters.Add(new Setter(ScrollViewer.VerticalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled));
-        style.Setters.Add(new Setter(ScrollViewer.HorizontalScrollModeProperty, ScrollMode.Disabled));
-        style.Setters.Add(new Setter(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled));
         return s_presenterStyle = style;
     }
 }

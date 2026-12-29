@@ -11,15 +11,27 @@ namespace Doorstep.Apps;
 /// </summary>
 internal static class FolderIcon
 {
-    private const int Size = 64;
-    private const int IconSize = 24;
-    private const int Gap = 4;
-    private const int Radius = 12;
+    private const int Size = 128; // For Launchpad's big icons; the lists show it at 32.
+    private const int IconSize = 48;
+    private const int Gap = 8;
+    private const int Radius = 24;
 
     public static string PathFor(IEnumerable<AppEntry> apps)
     {
         string key = string.Join("|", apps.Take(4).Select(a => a.Record.IconPath ?? a.ParsingName));
-        return Path.Combine(AppPaths.DataDir, "FolderIcons", Hash(key) + ".png");
+        return Path.Combine(Dir, $"{Hash(key)}-{Size}.png");
+    }
+
+    private static string Dir => Path.Combine(AppPaths.DataDir, "FolderIcons");
+
+    /// <summary>Deletes those of an earlier version, which were smaller. Call off the UI thread.</summary>
+    public static void DeleteOld()
+    {
+        if (!Directory.Exists(Dir))
+            return;
+        foreach (string path in Directory.EnumerateFiles(Dir, "*.png"))
+            if (!path.EndsWith($"-{Size}.png", StringComparison.Ordinal))
+                File.Delete(path);
     }
 
     /// <summary>Writes the icon if it isn't there yet. False if no app icon could be read.</summary>

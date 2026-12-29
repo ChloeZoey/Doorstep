@@ -35,10 +35,11 @@ internal static class TileBoard
             foreach (var tile in group.Tiles)
             {
                 var (w, _) = sizeOf(tile.Id);
-                if (tile.Col >= 0 && tile.Col + w > width)
-                    tile.Col = Align(width - w, w);
+                // Lined up again too: a small tile can be in an odd column when it's made bigger.
+                if (tile.Col >= 0)
+                    tile.Col = Align(Math.Min(tile.Col, width - w), w);
             }
-            Resolve(group, null, sizeOf);
+            Resolve(group, [], sizeOf);
             foreach (var tile in group.Tiles.Where(t => t.Col < 0).ToList())
             {
                 group.Tiles.Remove(tile);
@@ -65,26 +66,36 @@ internal static class TileBoard
     }
 
     /// <summary>
-    /// Moves a tile to a cell of a group (or of a new group at the end, when the index is past
-    /// the last), pushing whatever it lands on down.
+    /// Moves tiles to a cell of a group (or of a new group at the end, when the index is past the
+    /// last), pushing whatever they land on down. The first goes to that cell; the others follow
+    /// it in the order given, left to right and then down.
     /// </summary>
-    public static void Place(List<TileGroup> groups, string id, int groupIndex, int col, int row,
+    public static void Place(List<TileGroup> groups, IReadOnlyList<string> ids, int groupIndex, int col, int row,
         Func<string, (int W, int H)> sizeOf, int width)
     {
-        var (w, _) = sizeOf(id);
         TileGroup? target = groupIndex >= 0 && groupIndex < groups.Count ? groups[groupIndex] : null;
         foreach (var group in groups)
-            group.Tiles.RemoveAll(t => string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase));
+            group.Tiles.RemoveAll(t => ids.Contains(t.Id, StringComparer.OrdinalIgnoreCase));
         if (target is null)
             groups.Add(target = new TileGroup());
-        var place = new TilePlace
+        var moved = new TileGroup(); // On their own at first: they only make way for each other.
+        foreach (string id in ids.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            Id = id,
-            Col = Math.Clamp(Align(col, w), 0, Math.Max(0, width - w)),
-            Row = Math.Max(0, Align(row, w)),
-        };
-        target.Tiles.Add(place);
-        Resolve(target, place, sizeOf);
+            var (w, h) = sizeOf(id);
+            var place = new TilePlace { Id = id };
+            if (moved.Tiles.Count == 0)
+            {
+                place.Col = Math.Clamp(Align(col, w), 0, Math.Max(0, width - w));
+                place.Row = Math.Max(0, Align(row, w));
+            }
+            else
+            {
+                (place.Col, place.Row) = FirstFree(moved, w, h, width, sizeOf, moved.Tiles[0].Col, moved.Tiles[0].Row);
+            }
+            moved.Tiles.Add(place);
+        }
+        target.Tiles.AddRange(moved.Tiles);
+        Resolve(target, moved.Tiles, sizeOf);
         groups.RemoveAll(g => g.Tiles.Count == 0);
         foreach (var group in groups)
             CloseEmptyRows(group, sizeOf);
@@ -97,25 +108,24 @@ internal static class TileBoard
     public static int Rows(TileGroup group, Func<string, (int W, int H)> sizeOf) =>
         group.Tiles.Count == 0 ? 0 : group.Tiles.Max(t => t.Row + sizeOf(t.Id).H);
 
-    /// <summary>The first spot, row by row, where a tile of this size fits.</summary>
-    public static (int Col, int Row) FirstFree(TileGroup group, int w, int h, int width, Func<string, (int W, int H)> sizeOf)
+    /// <summary>The first spot, row by row (from a cell on, if given), where a tile of this size fits.</summary>
+    public static (int Col, int Row) FirstFree(TileGroup group, int w, int h, int width, Func<string, (int W, int H)> sizeOf,
+        int fromCol = 0, int fromRow = 0)
     {
-        int step = w == 1 ? 1 : 2;
-        for (int row = 0; ; row += step)
-            for (int col = 0; col + w <= width; col += step)
+        int step = w == 1 ? 1 : 2, first = Align(fromRow, w);
+        for (int row = first; ; row += step)
+            for (int col = row == first ? Align(fromCol, w) : 0; col + w <= width; col += step)
                 if (!group.Tiles.Any(t => t.Col >= 0 && Overlaps(t, sizeOf(t.Id), col, row, w, h)))
                     return (col, row);
     }
 
     /// <summary>
-    /// Pushes tiles down until none overlap, top to bottom; the fixed tile (just dropped) stays.
+    /// Pushes tiles down until none overlap, top to bottom; the fixed ones (just dropped) stay.
     /// </summary>
-    private static void Resolve(TileGroup group, TilePlace? fixedTile, Func<string, (int W, int H)> sizeOf)
+    private static void Resolve(TileGroup group, IReadOnlyList<TilePlace> fixedTiles, Func<string, (int W, int H)> sizeOf)
     {
-        var settled = new List<TilePlace>();
-        if (fixedTile is not null)
-            settled.Add(fixedTile);
-        foreach (var tile in group.Tiles.Where(t => t != fixedTile && t.Col >= 0).OrderBy(t => t.Row).ThenBy(t => t.Col))
+        var settled = new List<TilePlace>(fixedTiles);
+        foreach (var tile in group.Tiles.Where(t => !fixedTiles.Contains(t) && t.Col >= 0).OrderBy(t => t.Row).ThenBy(t => t.Col))
         {
             var (w, h) = sizeOf(tile.Id);
             int step = w == 1 ? 1 : 2;

@@ -39,7 +39,7 @@ public sealed partial class Tile
     public AppEntry App { get; }
     public string Size { get; }
     public string Name => App.Name;
-    public ImageSource? Icon => App.Icon;
+    public ImageSource? Icon => IconSize > 32 ? App.IconAt(IconSize) : App.Icon; // (Icon is decoded at 32 px.)
     public int Columns { get; }
     public int Rows { get; }
 
@@ -66,6 +66,9 @@ public sealed partial class Tile
 
     /// <summary>The little icons sit a bit above the middle, clear of the name.</summary>
     public Thickness FolderGridMargin => Size == "Small" ? new Thickness(0) : new Thickness(0, 0, 0, 18);
+
+    /// <summary>Grid items take their screen reader name from this.</summary>
+    public override string ToString() => IsFolder ? $"{Name}, folder" : Name;
 }
 
 /// <summary>One of the little icons on a folder tile.</summary>

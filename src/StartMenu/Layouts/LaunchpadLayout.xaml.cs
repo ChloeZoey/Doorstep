@@ -89,6 +89,8 @@ public sealed partial class LaunchpadLayout : UserControl, IStartLayout
     public void ApplySettings()
     {
         MenuTint.Visibility = _context.S.Layout.AccentTint ? Visibility.Visible : Visibility.Collapsed;
+        AppEntry.LargeIconSize = Density(_context.S.Layout.LaunchpadDensity).Icon;
+        _context.UseIconSize(AppEntry.LargeIconSize);
         _search.Refresh();
         Footer.ApplySettings();
         Relayout();
@@ -217,14 +219,21 @@ public sealed partial class LaunchpadLayout : UserControl, IStartLayout
             ShowPage(target, animate: true, direction: Math.Sign(delta));
     }
 
+    private readonly List<(Button Dot, Microsoft.UI.Xaml.Shapes.Ellipse Circle)> _dots = [];
+
     private void BuildDots()
     {
-        Dots.Children.Clear();
-        if (PageCount < 2)
-            return;
-        for (int i = 0; i < PageCount; i++)
+        // The dots there are stay: made anew, the one just pressed would lose the keyboard focus.
+        int count = PageCount < 2 ? 0 : PageCount;
+        while (_dots.Count > count)
         {
-            int index = i;
+            _dots.RemoveAt(_dots.Count - 1);
+            Dots.Children.RemoveAt(_dots.Count);
+        }
+        while (_dots.Count < count)
+        {
+            int index = _dots.Count;
+            var circle = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 8, Height = 8 };
             var dot = new Button
             {
                 Width = 24,
@@ -232,18 +241,19 @@ public sealed partial class LaunchpadLayout : UserControl, IStartLayout
                 Padding = new Thickness(0),
                 Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
                 BorderThickness = new Thickness(0),
-                Content = new Microsoft.UI.Xaml.Shapes.Ellipse
-                {
-                    Width = 8,
-                    Height = 8,
-                    Fill = new SolidColorBrush(i == _page
-                        ? (ActualTheme == ElementTheme.Light ? Windows.UI.Color.FromArgb(0xC0, 0, 0, 0) : Windows.UI.Color.FromArgb(0xE0, 0xFF, 0xFF, 0xFF))
-                        : (ActualTheme == ElementTheme.Light ? Windows.UI.Color.FromArgb(0x40, 0, 0, 0) : Windows.UI.Color.FromArgb(0x50, 0xFF, 0xFF, 0xFF))),
-                },
+                Content = circle,
             };
-            AutomationProperties.SetName(dot, $"Page {i + 1} of {PageCount}");
             dot.Click += (_, _) => ShowPage(index, animate: true, direction: Math.Sign(index - _page));
+            _dots.Add((dot, circle));
             Dots.Children.Add(dot);
+        }
+        for (int i = 0; i < count; i++)
+        {
+            var (dot, circle) = _dots[i];
+            circle.Fill = new SolidColorBrush(i == _page
+                ? (ActualTheme == ElementTheme.Light ? Windows.UI.Color.FromArgb(0xC0, 0, 0, 0) : Windows.UI.Color.FromArgb(0xE0, 0xFF, 0xFF, 0xFF))
+                : (ActualTheme == ElementTheme.Light ? Windows.UI.Color.FromArgb(0x40, 0, 0, 0) : Windows.UI.Color.FromArgb(0x50, 0xFF, 0xFF, 0xFF)));
+            AutomationProperties.SetName(dot, $"Page {i + 1} of {count}" + (i == _page ? ", current" : ""));
         }
     }
 
@@ -279,15 +289,26 @@ public sealed partial class LaunchpadLayout : UserControl, IStartLayout
         _context.Hide();
     }
 
-    protected override void OnKeyDown(KeyRoutedEventArgs e)
+    // The preview, as the grid takes these keys for itself when one of its icons has the focus.
+    protected override void OnPreviewKeyDown(KeyRoutedEventArgs e)
     {
         if (!_search.IsActive && e.Key is VirtualKey.PageDown or VirtualKey.PageUp)
         {
+            int focused = FocusManager.GetFocusedElement(XamlRoot) is Microsoft.UI.Xaml.Controls.Primitives.SelectorItem item
+                ? PageGrid.IndexFromContainer(item) : -1;
+            int page = _page;
             Turn(e.Key == VirtualKey.PageDown ? 1 : -1);
+            if (focused >= 0 && _page != page)
+            {
+                // Onto the same spot of the new page: the icon that had the focus is gone.
+                PageGrid.UpdateLayout();
+                if (PageGrid.ContainerFromIndex(Math.Min(focused, PageGrid.Items.Count - 1)) is Control icon)
+                    icon.Focus(FocusState.Keyboard);
+            }
             e.Handled = true;
             return;
         }
-        base.OnKeyDown(e);
+        base.OnPreviewKeyDown(e);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -315,24 +336,28 @@ public sealed partial class LaunchpadLayout : UserControl, IStartLayout
     }
 
     /// <summary>
-    /// Moving an app among the pinned ones (the first stretch) reorders the pins, and pins it if
-    /// it wasn't. Further along, the A to Z order stays.
+    /// Moving apps among the pinned ones (the first stretch) reorders the pins, and pins any that
+    /// weren't. Further along, the A to Z order stays.
     /// </summary>
     private void OnPageDragCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
     {
-        if (args.Items.FirstOrDefault() is not AppEntry moved || PageGrid.ItemsSource is not List<AppEntry> page)
+        var moved = args.Items.OfType<AppEntry>().ToList();
+        if (moved.Count == 0 || PageGrid.ItemsSource is not List<AppEntry> page)
             return;
         var order = _all.Take(_page * PageSize).Concat(page).Concat(_all.Skip((_page + 1) * PageSize)).ToList();
-        int index = order.IndexOf(moved);
-        bool wasPinned = _context.Pinned.Contains(moved);
-        if (index < 0 || index > (wasPinned ? _pinnedCount - 1 : _pinnedCount))
+        if (order.SequenceEqual(_all))
+            return; // Dropped outside the menu, or let go where it was.
+        // The pinned stretch, with room for the ones it gains.
+        var unpinned = moved.Where(a => !_context.Pinned.Contains(a)).ToList();
+        int end = _pinnedCount + unpinned.Count;
+        if (moved.Any(a => order.IndexOf(a) is var index && (index < 0 || index >= end)))
         {
-            Rebuild(); // Back where it belongs.
+            Rebuild(); // Back where they belong.
             return;
         }
-        if (!wasPinned)
-            _context.State.Pin(moved);
-        _context.State.ReorderPins(order.Take(index + 1).Concat(order.Skip(index + 1).Where(_context.Pinned.Contains)).Select(a => a.ParsingName));
+        foreach (var app in unpinned)
+            _context.State.Pin(app);
+        _context.State.ReorderPins(order.Take(end).Select(a => a.ParsingName));
     }
 
     // ---------------------------------------------------------------------------------------------

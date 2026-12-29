@@ -42,6 +42,13 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
         AllApps.ItemFontSize = 12;
         _search = new SearchController(context, SearchBoxElement, SearchView);
         _search.ActiveChanged += _ => UpdatePanes();
+        SearchBoxElement.SizeChanged += (_, e) =>
+        {
+            // The results start below the box, which grows with Windows' text size.
+            SearchView.Margin = new Thickness(4, e.NewSize.Height + 24, 12, 0);
+            // In a narrow list the whole hint would run under the magnifier.
+            SearchBoxElement.PlaceholderText = e.NewSize.Width < 48 + 125 * context.TextScale ? "Search" : "Type here to search";
+        };
 
         // Tiles drag out like any app; dropped on the board they go where they're dropped
         // (OnBoardDrop), and apps dragged in from the lists are pinned there.
@@ -54,6 +61,13 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
         // from elsewhere every time the board is redrawn.
         TileGrid.ItemContainerTransitions = new Microsoft.UI.Xaml.Media.Animation.TransitionCollection();
         ActualThemeChanged += (_, _) => RebuildTiles();
+        SizeChanged += (_, _) => FitAppsColumn();
+        // Pressing anywhere else closes the opened-out rail; the press still does its own thing.
+        AddHandler(PointerPressedEvent, new PointerEventHandler((_, e) =>
+        {
+            if (_railOpen && e.GetCurrentPoint(Rail).Position.X > Rail.ActualWidth)
+                SetRailOpen(false);
+        }), handledEventsToo: true);
 
         BuildRail();
         AddAppsResizeGrip();
@@ -92,6 +106,7 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
         }
         AllApps.Reset();
         UpdatePanes();
+        TilesScroll.ChangeView(0, 0, null, disableAnimation: true);
     }
 
     public bool HandleEscape()
@@ -111,8 +126,7 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
     public void ApplySettings()
     {
         MenuTint.Visibility = _context.S.Layout.AccentTint ? Visibility.Visible : Visibility.Collapsed;
-        if (!_draggingAppsEdge)
-            AppsColumn.Width = new GridLength(_context.S.Layout.AppList10Width);
+        FitAppsColumn();
         RebuildTiles();
         RefreshMostUsed();
         _search.Refresh();
@@ -165,6 +179,21 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
     private bool _draggingAppsEdge;
     private double _dragStartX, _dragStartWidth;
 
+    /// <summary>The app list at the width set for it, or less where the menu is too narrow for that and tiles.</summary>
+    private void FitAppsColumn()
+    {
+        if (!_draggingAppsEdge)
+            AppsColumn.Width = new GridLength(FitAppsWidth(_context.S.Layout.AppList10Width));
+    }
+
+    private double FitAppsWidth(double width)
+    {
+        if (ActualWidth == 0)
+            return width; // Not laid out yet.
+        double max = Math.Min(LayoutSettings.MaxAppList10Width, ActualWidth - 52 - 200); // Leave the tiles some room.
+        return Math.Round(Math.Clamp(width, LayoutSettings.MinAppList10Width, Math.Max(LayoutSettings.MinAppList10Width, max)));
+    }
+
     private void AddAppsResizeGrip()
     {
         var grip = new Controls.CursorGrip(Microsoft.UI.Input.InputSystemCursorShape.SizeWestEast)
@@ -182,16 +211,15 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
         {
             _draggingAppsEdge = grip.CapturePointer(e.Pointer);
             _dragStartX = e.GetCurrentPoint(this).Position.X;
-            _dragStartWidth = AppsColumn.ActualWidth;
+            _dragStartWidth = AppsColumn.Width.Value;
             e.Handled = true;
         };
         grip.PointerMoved += (_, e) =>
         {
             if (!_draggingAppsEdge)
                 return;
-            double max = Math.Min(LayoutSettings.MaxAppList10Width, ActualWidth - 52 - 200); // Leave the tiles some room.
             double width = _dragStartWidth + e.GetCurrentPoint(this).Position.X - _dragStartX;
-            AppsColumn.Width = new GridLength(Math.Round(Math.Clamp(width, LayoutSettings.MinAppList10Width, Math.Max(LayoutSettings.MinAppList10Width, max))));
+            AppsColumn.Width = new GridLength(FitAppsWidth(width));
             e.Handled = true;
         };
         void Finish()
@@ -200,7 +228,8 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
                 return;
             _draggingAppsEdge = false;
             double width = AppsColumn.Width.Value;
-            _context.Settings.Update(x => x.Layout.AppList10Width = width);
+            if (width != _dragStartWidth) // Only pressed: keep the set width, which may be more than fits now.
+                _context.Settings.Update(x => x.Layout.AppList10Width = width);
         }
         grip.PointerReleased += (_, e) => { grip.ReleasePointerCapture(e.Pointer); Finish(); e.Handled = true; };
         grip.PointerCaptureLost += (_, _) => Finish();
@@ -231,6 +260,7 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
     private readonly List<GroupBox> _boxes = [];
     private double[] _columnBottoms = [];
     private string? _openFolder;
+    private Button? _folderLabel;
     private TileGroup? _draggedGroup;
     private Microsoft.UI.Xaml.Shapes.Rectangle? _marker;
     private bool _rendering;
@@ -245,6 +275,7 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
 
     private void OnTilesScrollSizeChanged(object sender, SizeChangedEventArgs e)
     {
+        Board.MinHeight = Math.Floor(e.NewSize.Height); // Tiles can be dropped anywhere below the last ones.
         var (columns, gap) = BoardColumns();
         if (columns != _boardColumns || gap != _groupGap)
             RebuildTiles();
@@ -253,7 +284,7 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
     private (int Columns, double Gap) BoardColumns()
     {
         double groupPx = GroupWidth * Tile.Cell;
-        double room = TilesScroll.ActualWidth - 12;
+        double room = TilesScroll.ActualWidth - BandPad - 12; // The board's space at the sides (Render).
         int columns = Math.Max(1, (int)((room + MinGroupGap) / (groupPx + MinGroupGap)));
         if (columns == 1)
             return (1, DefaultGroupGap);
@@ -287,8 +318,11 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
         var byId = new Dictionary<string, AppEntry>(StringComparer.OrdinalIgnoreCase);
         foreach (var app in _context.Pinned)
             byId.TryAdd(app.ParsingName, app);
-        if (_openFolder is not null && !byId.ContainsKey(_openFolder))
+        // By the saved pins: the pinned list can be part-way through an update, without the folder.
+        if (_openFolder is not null && state.Folder(_openFolder) is null)
             _openFolder = null;
+        // A group with only apps that aren't installed right now (or hidden) waits for them unseen.
+        var shown = Enumerable.Range(0, groups.Count).Where(i => groups[i].Tiles.Any(t => byId.ContainsKey(t.Id))).ToList();
 
         bool accent = _context.S.Layout.AccentTint;
         double groupPx = width * Tile.Cell;
@@ -300,8 +334,9 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
         FrontLayer.Children.Clear();
         _marker = null;
 
-        for (int index = 0; index < groups.Count; index++)
+        for (int n = 0; n < shown.Count; n++)
         {
+            int index = shown[n];
             var group = groups[index];
             int column = Array.IndexOf(bottoms, bottoms.Min()); // Each group goes where there's most room.
             double x = column * (groupPx + _groupGap), y = bottoms[column];
@@ -313,6 +348,7 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
             string? folderId = null;
             int folderBottom = int.MaxValue;
             double bandTop = 0, bandHeight = 0, shift = 0;
+            List<Tile> above = [], band = [], below = [];
             var folderPlace = _openFolder is null ? null
                 : group.Tiles.FirstOrDefault(p => string.Equals(p.Id, _openFolder, StringComparison.OrdinalIgnoreCase));
             if (folderPlace is not null && byId.TryGetValue(folderPlace.Id, out var folder) && folder.FolderApps is { } apps)
@@ -337,32 +373,36 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
                 {
                     tile.X = x + place.Col * Tile.Cell;
                     tile.Y = bandTop + BandHeader + place.Row * Tile.Cell;
-                    tiles.Add(tile);
+                    band.Add(tile);
                 }
                 AddBand(folder, x, groupPx, bandTop, bandHeight,
                     x + (folderPlace.Col + SizeOf(folderPlace.Id).W / 2.0) * Tile.Cell);
                 bottom = Math.Max(bottom + (group.Tiles.Any(p => p.Row >= folderBottom) ? shift : 0), bandTop + bandHeight);
             }
 
-            foreach (var place in group.Tiles)
+            // In the order they're seen, for the keyboard and screen readers: an open folder's
+            // apps come between the tiles above and below them.
+            foreach (var place in group.Tiles.OrderBy(t => t.Row).ThenBy(t => t.Col))
             {
                 if (!byId.TryGetValue(place.Id, out var app))
                     continue; // Pinned, but not installed right now.
-                tiles.Add(new Tile(app, state.TileSize(app), accent)
+                (place.Row >= folderBottom ? below : above).Add(new Tile(app, state.TileSize(app), accent)
                 {
                     X = x + place.Col * Tile.Cell,
                     Y = tilesTop + place.Row * Tile.Cell + (place.Row >= folderBottom ? shift : 0),
                 });
             }
+            tiles.AddRange(above.Concat(band).Concat(below));
 
             _boxes.Add(new GroupBox(group, index, x, y, tilesTop, bottom - y, folderId, folderBottom, bandTop, bandHeight, shift));
-            AddHeader(group, index, x, y, groupPx);
+            AddHeader(group, n + 1, n > 0 ? shown[n - 1] : null, n < shown.Count - 1 ? shown[n + 1] : null, x, y, groupPx);
             bottoms[column] = bottom + GroupSpacing;
         }
         _columnBottoms = bottoms;
 
         // Same tiles in the same spots: keep the items (and focus) as they are.
-        string Key(Tile t) => $"{t.App.ParsingName}|{t.Size}|{t.X},{t.Y}|{t.Theme}|{t.InFolder}|{t.App.Name}|{t.FolderIcons.Count}";
+        // (A folder that changed is a new entry, though its name and place are the same.)
+        (AppEntry, string) Key(Tile t) => (t.App, $"{t.Size}|{t.X},{t.Y}|{t.Theme}|{t.InFolder}");
         if (!tiles.Select(Key).SequenceEqual(_tiles.Select(Key)))
         {
             _tiles.Clear();
@@ -379,6 +419,7 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
         TileGrid.Width = boardWidth;
         TileGrid.Height = boardHeight;
         TilesEmptyText.Visibility = _tiles.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        _context.UseIconSize(_tiles.Select(t => t.IconSize).Append(32).Max());
     }
 
     private Windows.UI.Color Wash(byte alpha) => ActualTheme == ElementTheme.Light
@@ -392,8 +433,11 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
         return color;
     }
 
-    /// <summary>A group's name above its tiles (click to name it) and its handle.</summary>
-    private void AddHeader(TileGroup group, int index, double x, double y, double width)
+    /// <summary>
+    /// A group's name above its tiles (click to name it) and its handle. The groups shown before
+    /// and after it are given by their place among all the groups.
+    /// </summary>
+    private void AddHeader(TileGroup group, int number, int? previous, int? next, double x, double y, double width)
     {
         var name = new TextBox
         {
@@ -446,7 +490,7 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
             Opacity = 0.6,
             CanDrag = true,
         };
-        string label = string.IsNullOrEmpty(group.Name) ? $"Group {index + 1}" : group.Name;
+        string label = string.IsNullOrEmpty(group.Name) ? $"Group {number}" : group.Name;
         AutomationProperties.SetName(grip, $"{label} options");
         ToolTipService.SetToolTip(grip, "Drag to move the group");
         grip.DragStarting += (_, e) =>
@@ -459,13 +503,12 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
 
         var menu = new MenuFlyout();
         menu.Items.Add(MenuContext.MenuItem("Name group", "", () => name.Focus(FocusState.Programmatic)));
-        var groups = _context.State.State.TileGroups;
-        if (index > 0)
-            menu.Items.Add(MenuContext.MenuItem("Move group up", "", () => MoveGroup(group, index - 1)));
-        if (index < groups.Count - 1)
-            menu.Items.Add(MenuContext.MenuItem("Move group down", "", () => MoveGroup(group, index + 1)));
+        if (previous is { } up)
+            menu.Items.Add(MenuContext.MenuItem("Move group up", "", () => MoveGroup(group, up)));
+        if (next is { } down)
+            menu.Items.Add(MenuContext.MenuItem("Move group down", "", () => MoveGroup(group, down)));
         menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(MenuContext.MenuItem("Unpin group from Start", "", () => UnpinGroup(group)));
+        menu.Items.Add(MenuContext.MenuItem("Unpin group from Start", "", MenuContext.AfterMenu(() => UnpinGroup(group))));
         grip.Flyout = menu;
 
         Canvas.SetLeft(grip, x + width - 34);
@@ -509,6 +552,7 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
         Canvas.SetLeft(label, left);
         Canvas.SetTop(label, nameTop);
         FrontLayer.Children.Add(label);
+        _folderLabel = label;
 
         label.Click += (_, _) =>
         {
@@ -542,7 +586,16 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
                 if (!cancelled && box.Text.Trim() is { Length: > 0 } text && text != folder.Name)
                 {
                     ((TextBlock)label.Content).Text = text;
-                    DispatcherQueue.TryEnqueue(() => _context.State.RenameFolder(folder.ParsingName, text));
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        bool focused = label.FocusState != FocusState.Unfocused;
+                        _context.State.RenameFolder(folder.ParsingName, text);
+                        if (!focused)
+                            return;
+                        // The band was drawn anew: keep focus on its name.
+                        _folderLabel?.UpdateLayout();
+                        _folderLabel?.Focus(FocusState.Keyboard);
+                    });
                 }
             };
             Canvas.SetLeft(box, left);
@@ -568,14 +621,17 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
 
     private void UnpinGroup(TileGroup group)
     {
-        var pinned = _context.Pinned.ToList();
-        foreach (var place in group.Tiles.ToList())
+        // By id, folders whole: some of its apps may not be installed right now.
+        var state = _context.State.State;
+        _context.UndoablePins(group.Name.Length > 0 ? $"{group.Name} unpinned" : "Group unpinned", () =>
         {
-            if (pinned.FirstOrDefault(a => string.Equals(a.ParsingName, place.Id, StringComparison.OrdinalIgnoreCase)) is not { } app)
-                continue;
-            foreach (var inner in app.FolderApps ?? new[] { app })
-                _context.State.Unpin(inner);
-        }
+            foreach (var place in group.Tiles)
+            {
+                state.Pins?.RemoveAll(p => string.Equals(p, place.Id, StringComparison.OrdinalIgnoreCase));
+                state.Folders.Remove(place.Id);
+            }
+            _context.State.TilesChanged();
+        });
     }
 
     private void ToggleFolder(AppEntry folder)
@@ -633,7 +689,7 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
                 menu.Items.Insert(at, MenuContext.MenuItem(isOpen ? "Close" : "Open", "", () => ToggleFolder(tile.App)));
             }
             if (tile.InFolder is not null)
-                menu.Items.Insert(0, MenuContext.MenuItem("Remove from folder", "\uE8F4", () => _context.State.RemoveFromFolder(tile.App)));
+                menu.Items.Insert(0, MenuContext.MenuItem("Remove from folder", "\uE8F4", MenuContext.AfterMenu(() => _context.State.RemoveFromFolder(tile.App))));
             var resize = new MenuFlyoutSubItem { Text = "Resize", Icon = new FontIcon { Glyph = "" } };
             foreach (string size in TileSizes)
             {
@@ -665,48 +721,75 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
 
     // Dragging -----------------------------------------------------------------------------------
 
-    /// <summary>The app being dragged (a tile, or an app from the lists), and its tile size.</summary>
-    private (AppEntry App, string? FromFolder, int W, int H)? Dragged()
+    /// <summary>
+    /// The apps being dragged (tiles, or apps from the lists), in the order they're listed, with
+    /// their tile sizes.
+    /// </summary>
+    private List<(AppEntry App, string? FromFolder, int W, int H)> Dragged()
     {
-        var (app, from) = _context.DraggedItem switch
+        var apps = new List<(AppEntry, string?, int, int)>();
+        foreach (var item in DraggedItems())
         {
-            Tile t => (t.App, t.InFolder),
-            AppEntry a => (a, null),
-            SearchResult { App: { } a } => (a, null),
-            _ => ((AppEntry?)null, (string?)null),
-        };
-        if (app is null)
-            return null;
-        var (w, h) = SizeOf(app.ParsingName);
-        return (app, from, w, h);
+            var (app, from) = item switch
+            {
+                Tile t => (t.App, t.InFolder),
+                AppEntry a => (a, null),
+                SearchResult { App: { } a } => (a, null),
+                _ => ((AppEntry?)null, (string?)null),
+            };
+            if (app is null)
+                continue;
+            var (w, h) = SizeOf(app.ParsingName);
+            apps.Add((app, from, w, h));
+        }
+        return apps;
+    }
+
+    private List<object> DraggedItems()
+    {
+        if (_context.DraggedItem is not { } item)
+            return [];
+        // Dragging one of several selected items brings them all.
+        if (_context.Selection.List is not { } list || !_context.Selection.IsSelected(item))
+            return [item];
+        var selected = _context.Selection.Items.ToHashSet();
+        return list.Items.Where(selected.Contains).ToList();
     }
 
     private DropTarget? Locate(Windows.Foundation.Point p)
     {
         double groupPx = GroupWidth * Tile.Cell;
-        GroupBox? box = _boxes.FirstOrDefault(b => p.X >= b.X && p.X < b.X + groupPx && p.Y >= b.Y && p.Y < b.Y + b.Height + Tile.Cell);
+        // The group under the pointer. A little past its tiles still counts, to add to its end.
+        GroupBox? Under(double past) => _boxes.FirstOrDefault(b =>
+            p.X >= b.X && p.X < b.X + groupPx && p.Y >= b.Y && p.Y < b.Y + b.Height + past);
 
-        if (_draggedGroup is { } dragged)
+        if (_draggedGroup is { } moving)
         {
-            if (box is null || box.Group == dragged)
+            var over = Under(0) ?? Under(Tile.Cell);
+            if (over is null || over.Group == moving)
                 return null;
-            return new DropTarget("Group", box.Index, 0, 0, null, new(box.X, box.Y, groupPx, HeaderHeight), "Move group here");
+            return new DropTarget("Group", over.Index, 0, 0, null, new(over.X, over.Y, groupPx, HeaderHeight), "Move group here");
         }
 
-        if (Dragged() is not { } d)
+        var dragged = Dragged();
+        if (dragged.Count == 0)
             return null;
+        var d = dragged[0]; // The rest go after it.
+        // Between two groups, the nearer one's tiles: the end of the one above, or the start of
+        // the one below, whose name is in between.
+        var box = Under((GroupSpacing + HeaderHeight) / 2) ?? Under(Tile.Cell);
 
         // Onto the middle of another tile: a folder, as on Windows 10.
-        if (!d.App.IsFolder)
+        if (!dragged.Any(a => a.App.IsFolder))
         {
             foreach (var tile in _tiles)
             {
-                if (tile.InFolder is not null || tile.App == d.App)
+                if (tile.InFolder is not null || dragged.Any(a => a.App == tile.App))
                     continue;
                 var r = new Windows.Foundation.Rect(tile.X, tile.Y, tile.PixelWidth + 4, tile.PixelHeight + 4);
                 if (p.X > r.X + r.Width / 4 && p.X < r.Right - r.Width / 4 && p.Y > r.Y + r.Height / 4 && p.Y < r.Bottom - r.Height / 4)
                 {
-                    if (tile.IsFolder && d.FromFolder == tile.App.ParsingName)
+                    if (tile.IsFolder && dragged.All(a => a.FromFolder == tile.App.ParsingName))
                         break; // Already in it.
                     return new DropTarget("Folder", -1, 0, 0, tile.App.ParsingName, r,
                         tile.IsFolder ? $"Add to {tile.App.Name}" : "Create folder");
@@ -714,41 +797,37 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
             }
         }
 
-        double localY;
+        int width = GroupWidth;
         if (box is not null)
         {
             // Into an open folder's band: add it to that folder.
             if (box.FolderId is { } folderId && p.Y >= box.BandTop && p.Y < box.BandTop + box.BandHeight)
             {
-                if (d.App.IsFolder || d.FromFolder == folderId)
+                if (dragged.Any(a => a.App.IsFolder) || dragged.All(a => a.FromFolder == folderId))
                     return null;
                 return new DropTarget("Folder", -1, 0, 0, folderId, new(box.X, box.BandTop, groupPx, box.BandHeight), "Add to folder");
             }
-            localY = p.Y - box.TilesTop;
+            double localY = p.Y - box.TilesTop;
             if (box.FolderId is not null && p.Y >= box.BandTop + box.BandHeight)
                 localY -= box.Shift;
-        }
-        else
-        {
-            localY = 0; // Past the groups: a new group, in the column under the pointer.
-        }
-
-        int width = GroupWidth;
-        int col = Math.Clamp(TileBoard.Align((int)Math.Round((p.X - (box?.X ?? 0)) / Tile.Cell - d.W / 2.0), d.W), 0, width - d.W);
-        int row = Math.Max(0, TileBoard.Align((int)Math.Round(localY / Tile.Cell - d.H / 2.0), d.W));
-        if (box is not null)
-        {
+            int col = Column(box.X);
+            int row = Math.Max(0, TileBoard.Align((int)Math.Round(localY / Tile.Cell - d.H / 2.0), d.W));
+            if (p.Y >= box.Y + box.Height)
+                row = TileBoard.Align(TileBoard.Rows(box.Group, SizeOf) + (d.W == 1 ? 0 : 1), d.W); // Past its tiles: a new row.
             double y = box.TilesTop + row * Tile.Cell + (row >= box.FolderBottom ? box.Shift : 0);
             return new DropTarget("Place", box.Index, col, row, null,
                 new(box.X + col * Tile.Cell, y, d.W * Tile.Cell, d.H * Tile.Cell),
                 _context.State.IsPinned(d.App) && d.FromFolder is null ? "Move here" : "Pin to Start");
         }
-        int column = Math.Clamp((int)(p.X / (groupPx + _groupGap)), 0, _columnBottoms.Length - 1);
-        double groupX = column * (groupPx + _groupGap);
-        col = Math.Clamp(TileBoard.Align((int)Math.Round((p.X - groupX) / Tile.Cell - d.W / 2.0), d.W), 0, width - d.W);
-        double top = (_columnBottoms.Length > 0 ? _columnBottoms[column] : 0) + HeaderHeight;
-        return new DropTarget("Place", int.MaxValue, col, 0, null,
-            new(groupX + col * Tile.Cell, top, d.W * Tile.Cell, d.H * Tile.Cell), "New group");
+        // Past the groups: a new one, shown where it will be, in the column with the most room.
+        double top = _columnBottoms.Min(), pitch = groupPx + _groupGap;
+        double groupX = Array.IndexOf(_columnBottoms, top) * pitch;
+        int newCol = Column((int)(p.X / pitch) * pitch);
+        return new DropTarget("Place", int.MaxValue, newCol, 0, null,
+            new(groupX + newCol * Tile.Cell, top + HeaderHeight, d.W * Tile.Cell, d.H * Tile.Cell), "New group");
+
+        int Column(double left) =>
+            Math.Clamp(TileBoard.Align((int)Math.Round((p.X - left) / Tile.Cell - d.W / 2.0), d.W), 0, width - d.W);
     }
 
     private void OnBoardDragOver(object sender, DragEventArgs e)
@@ -784,22 +863,30 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
             MoveGroup(group, target.Group);
             return;
         }
-        if (Dragged() is not { } d)
+        var apps = Dragged().Select(d => d.App).ToList();
+        if (apps.Count == 0)
             return;
+        _context.Selection.End();
         if (target.Kind == "Folder" && target.Pin is { } pin)
         {
-            state.GroupWith(pin, d.App);
+            foreach (var app in apps)
+            {
+                state.GroupWith(pin, app);
+                // Two apps made a new folder: the rest go in that.
+                if (!StateStore.IsFolderId(pin))
+                    pin = state.FolderOf(app) ?? pin;
+            }
             return;
         }
-        // Make it a pin of its own first (out of its folder, or newly pinned), then place it.
-        if (!d.App.IsFolder)
+        // Make them pins of their own first (out of their folder, or newly pinned), then place them.
+        foreach (var app in apps.Where(a => !a.IsFolder))
         {
-            if (state.FolderOf(d.App) is not null)
-                state.RemoveFromFolder(d.App);
-            else if (!state.IsPinned(d.App))
-                state.Pin(d.App);
+            if (state.FolderOf(app) is not null)
+                state.RemoveFromFolder(app);
+            else if (!state.IsPinned(app))
+                state.Pin(app);
         }
-        TileBoard.Place(state.State.TileGroups, d.App.ParsingName, target.Group, target.Col, target.Row, SizeOf, GroupWidth);
+        TileBoard.Place(state.State.TileGroups, apps.Select(a => a.ParsingName).ToList(), target.Group, target.Col, target.Row, SizeOf, GroupWidth);
         state.TilesChanged();
     }
 
@@ -873,7 +960,7 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
         var button = new Button
         {
             Content = content,
-            Height = 44,
+            MinHeight = 44,
             Padding = new Thickness(0),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Left,
@@ -904,7 +991,9 @@ public sealed partial class Windows10Layout : UserControl, IStartLayout
         StartLabel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         foreach (var label in _railLabels)
             label.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        AutomationProperties.SetName(ExpandButton, open ? "Collapse" : "Expand");
+        string action = open ? "Collapse" : "Expand";
+        AutomationProperties.SetName(ExpandButton, action);
+        ToolTipService.SetToolTip(ExpandButton, action);
     }
 
     private void ShowUser()

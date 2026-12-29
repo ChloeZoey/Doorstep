@@ -4,7 +4,9 @@ using Microsoft.UI.Xaml.Media.Imaging;
 namespace Doorstep.Apps;
 
 /// <summary>Plain data as enumerated / persisted in the snapshot.</summary>
-public sealed record AppRecord(string Name, string ParsingName, string? Aumid, string? TargetPath, string? IconPath);
+/// <param name="LargeIconPath">A bigger one, while a style that shows big icons is in use (AppCatalog.NeedIcons).</param>
+public sealed record AppRecord(string Name, string ParsingName, string? Aumid, string? TargetPath, string? IconPath,
+    string? LargeIconPath = null);
 
 /// <summary>An app as shown in the UI. Instances are reused across rescans when unchanged.</summary>
 public sealed partial class AppEntry : System.ComponentModel.INotifyPropertyChanged
@@ -45,7 +47,9 @@ public sealed partial class AppEntry : System.ComponentModel.INotifyPropertyChan
         TargetStem = string.IsNullOrEmpty(record.TargetPath)
             ? null
             : Path.GetFileNameWithoutExtension(record.TargetPath).ToLowerInvariant();
-        GroupKey = BuildGroupKey(record.Name);
+        if (TargetStem is "update" or "explorer" or "control")
+            TargetStem = null;
+        GroupKey = LetterIndex.Current.HeadingOf(record.Name);
     }
 
     /// <summary>A folder of pinned apps, shown among the pins like an app.</summary>
@@ -75,8 +79,14 @@ public sealed partial class AppEntry : System.ComponentModel.INotifyPropertyChan
     // Precomputed for search.
     internal string SearchName { get; }
     internal string Initials { get; }
+
+    /// <summary>
+    /// The program's file name. Null for ones that only open something else, which say nothing about
+    /// the app: Discord's Update.exe, or a shortcut that shows a folder in explorer.exe.
+    /// </summary>
     internal string? TargetStem { get; }
 
+    /// <summary>Its heading in an A-to-Z list.</summary>
     public string GroupKey { get; }
 
     public string Kind => IsFolder ? "Folder" : IsPackaged ? "App" : "Desktop app";
@@ -86,7 +96,8 @@ public sealed partial class AppEntry : System.ComponentModel.INotifyPropertyChan
     {
         get
         {
-            if (_icon is null && Record.IconPath is { } path)
+            // (The bigger file, where there is one, is for screens scaled over 200%.)
+            if (_icon is null && (Record.LargeIconPath ?? Record.IconPath) is { } path)
             {
                 _icon = new BitmapImage
                 {
@@ -100,26 +111,34 @@ public sealed partial class AppEntry : System.ComponentModel.INotifyPropertyChan
         }
     }
 
-    private ImageSource? _largeIcon;
+    private (double Size, ImageSource Image)? _largeIcon;
 
-    /// <summary>For big icons (48 px and up): decoded from the same file, at full size.</summary>
-    public ImageSource? LargeIcon
+    /// <summary>
+    /// For icons over 32 px: from the bigger file where there is one, decoded at exactly the size
+    /// it's shown at, so nothing scales it a second time. Keeps the last size asked for.
+    /// </summary>
+    internal ImageSource? IconAt(double size)
     {
-        get
+        if (_largeIcon is { } last && last.Size == size)
+            return last.Image;
+        if ((Record.LargeIconPath ?? Record.IconPath) is not { } path)
+            return null;
+        var image = new BitmapImage
         {
-            if (_largeIcon is null && Record.IconPath is { } path)
-            {
-                _largeIcon = new BitmapImage
-                {
-                    DecodePixelType = DecodePixelType.Physical,
-                    DecodePixelWidth = 64,
-                    DecodePixelHeight = 64,
-                    UriSource = new Uri(path),
-                };
-            }
-            return _largeIcon;
-        }
+            DecodePixelType = DecodePixelType.Logical,
+            DecodePixelWidth = (int)Math.Round(size),
+            DecodePixelHeight = (int)Math.Round(size),
+            UriSource = new Uri(path),
+        };
+        _largeIcon = (size, image);
+        return image;
     }
+
+    /// <summary>The size of <see cref="LargeIcon"/>, which the style in use sets.</summary>
+    internal static double LargeIconSize { get; set; } = 48;
+
+    /// <summary>For templates with one size of big icon.</summary>
+    public ImageSource? LargeIcon => IconAt(LargeIconSize);
 
     private static string BuildInitials(string name)
     {
@@ -142,26 +161,6 @@ public sealed partial class AppEntry : System.ComponentModel.INotifyPropertyChan
             }
         }
         return new string(buffer[..count]);
-    }
-
-    internal static string BuildGroupKey(string name)
-    {
-        foreach (char c in name)
-        {
-            if (char.IsWhiteSpace(c))
-                continue;
-            char upper = char.ToUpperInvariant(RemoveDiacritic(c));
-            return upper is >= 'A' and <= 'Z' ? upper.ToString() : "#";
-        }
-        return "#";
-    }
-
-    private static char RemoveDiacritic(char c)
-    {
-        if (c < 128)
-            return c;
-        string decomposed = c.ToString().Normalize(System.Text.NormalizationForm.FormD);
-        return decomposed.Length > 0 ? decomposed[0] : c;
     }
 }
 

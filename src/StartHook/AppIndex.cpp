@@ -8,8 +8,13 @@
 #include <ShlObj.h>
 #include <ShObjIdl.h>
 #include <propkey.h>
+#include <PowrProf.h>
+#include <UserEnv.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+
+#include <map>
+#include <mutex>
 
 #include "ShellCommon.h"
 
@@ -18,11 +23,49 @@ using namespace shellutil;
 
 namespace
 {
+// The Start menu's own property for a packaged app; not in propkey.h.
+constexpr PROPERTYKEY kPackageFullName = {
+    {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 21};
+
+// Changes when the app does, so an updated app gets its new icon: the package's full name (it has
+// the version in it), or when the program was last written.
+std::wstring VersionStamp(IShellItem2* item, const wchar_t* target)
+{
+    CoTaskString package;
+    if (item && SUCCEEDED(item->GetString(kPackageFullName, package.put())) && package.get())
+        return HashName(package.get()).substr(8);
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (target && !IsRemotePath(target) && GetFileAttributesExW(target, GetFileExInfoStandard, &data))
+    {
+        wchar_t text[9];
+        swprintf_s(text, L"%08x", static_cast<unsigned>(data.ftLastWriteTime.dwLowDateTime ^
+                                                        data.ftLastWriteTime.dwHighDateTime));
+        return text;
+    }
+    return L"0";
+}
+
+void DeleteOlderIcons(const std::wstring& iconDir, const std::wstring& prefix, const std::wstring& current)
+{
+    WIN32_FIND_DATAW data;
+    HANDLE find = FindFirstFileW((iconDir + L"\\" + prefix + L"*.png").c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE)
+        return;
+    do
+    {
+        const std::wstring path = iconDir + L"\\" + data.cFileName;
+        if (_wcsicmp(path.c_str(), current.c_str()) != 0)
+            DeleteFileW(path.c_str());
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+}
 
 std::wstring EnsureIcon(IWICImagingFactory* wic, IShellItem* item, const std::wstring& iconDir,
-                        const wchar_t* parsingName, int size, bool refresh)
+                        const wchar_t* parsingName, const std::wstring& stamp, int size, bool refresh)
 {
-    std::wstring path = iconDir + L"\\" + HashName(parsingName) + L"-" + std::to_wstring(size) + L".png";
+    const std::wstring prefix = HashName(parsingName) + L"-" + std::to_wstring(size);
+    // The last letter is for the way we make them: a new one makes them all again.
+    const std::wstring path = iconDir + L"\\" + prefix + L"-" + stamp + L"b.png";
     if (!refresh && FileExists(path))
         return path;
 
@@ -30,11 +73,14 @@ std::wstring EnsureIcon(IWICImagingFactory* wic, IShellItem* item, const std::ws
     if (FAILED(item->QueryInterface(IID_PPV_ARGS(&factory))))
         return {};
     HBITMAP bitmap = nullptr;
-    if (FAILED(factory->GetImage(SIZE{size, size}, SIIGBF_ICONONLY, &bitmap)) || !bitmap)
+    if (FAILED(GetIconBitmap(factory.Get(), size, &bitmap)))
         return {};
     const HRESULT hr = SaveBitmapAsPng(wic, bitmap, path);
     DeleteObject(bitmap);
-    return SUCCEEDED(hr) ? path : std::wstring{};
+    if (FAILED(hr))
+        return {};
+    DeleteOlderIcons(iconDir, prefix, path);
+    return path;
 }
 
 HRESULT EnumerateApps(const std::wstring& iconDir, int iconSize, bool refreshIcons, StartAppCallback callback,
@@ -55,7 +101,7 @@ HRESULT EnumerateApps(const std::wstring& iconDir, int iconSize, bool refreshIco
         return hr;
 
     ComPtr<IShellItem> item;
-    while (items->Next(1, item.ReleaseAndGetAddressOf(), nullptr) == S_OK)
+    while ((hr = items->Next(1, item.ReleaseAndGetAddressOf(), nullptr)) == S_OK)
     {
         CoTaskString name, parsingName, aumid, target;
         if (FAILED(item->GetDisplayName(SIGDN_NORMALDISPLAY, name.put())) ||
@@ -70,7 +116,8 @@ HRESULT EnumerateApps(const std::wstring& iconDir, int iconSize, bool refreshIco
             item2->GetString(PKEY_Link_TargetParsingPath, target.put());
         }
 
-        const std::wstring icon = EnsureIcon(wic.Get(), item.Get(), iconDir, parsingName.get(), iconSize, refreshIcons);
+        const std::wstring icon = EnsureIcon(wic.Get(), item.Get(), iconDir, parsingName.get(),
+                                             VersionStamp(item2.Get(), target.get()), iconSize, refreshIcons);
 
         StartAppInfo info{};
         info.name = name.get();
@@ -80,7 +127,47 @@ HRESULT EnumerateApps(const std::wstring& iconDir, int iconSize, bool refreshIco
         info.iconPath = icon.empty() ? nullptr : icon.c_str();
         callback(&info, context);
     }
-    return S_OK;
+    // A failure partway is not a short list: the caller keeps the one it has.
+    return FAILED(hr) ? hr : S_OK;
+}
+
+// Programs we start inherit our environment, which is as old as this process. Take over what has
+// changed since, as Explorer does, so a newly installed tool is on the PATH right away.
+void RefreshEnvironment()
+{
+    static std::mutex mutex;
+    static std::map<std::wstring, std::wstring, NoCaseLess> last;  // What Windows gave us before.
+    std::lock_guard lock(mutex);
+
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &token))
+        return;
+    void* block = nullptr;
+    const BOOL created = CreateEnvironmentBlock(&block, token, FALSE);
+    CloseHandle(token);
+    if (!created)
+        return;
+
+    std::map<std::wstring, std::wstring, NoCaseLess> now;
+    for (const wchar_t* entry = static_cast<const wchar_t*>(block); *entry; entry += wcslen(entry) + 1)
+    {
+        const wchar_t* equals = wcschr(entry + 1, L'=');  // Names like "=C:" start with one.
+        if (equals && *entry != L'=')
+            now.emplace(std::wstring(entry, equals), equals + 1);
+    }
+    DestroyEnvironmentBlock(block);
+
+    for (const auto& [name, value] : now)
+    {
+        if (const auto old = last.find(name); old == last.end() || old->second != value)
+            SetEnvironmentVariableW(name.c_str(), value.c_str());
+    }
+    for (const auto& [name, value] : last)
+    {
+        if (!now.contains(name))
+            SetEnvironmentVariableW(name.c_str(), nullptr);
+    }
+    last = std::move(now);
 }
 }  // namespace
 
@@ -117,10 +204,19 @@ STARTHOOK_API HRESULT __stdcall StartApps_Invoke(const wchar_t* parsingName, con
         info.lpIDList = pidl;
         info.lpVerb = verbCopy.empty() ? nullptr : verbCopy.c_str();
         info.nShow = SW_SHOWNORMAL;
+        RefreshEnvironment();
         ShellExecuteExW(&info);
         CoTaskMemFree(pidl);
     });
     return S_OK;
+}
+
+STARTHOOK_API BOOL __stdcall StartPower_CanSleep()
+{
+    SYSTEM_POWER_CAPABILITIES caps{};
+    if (!GetPwrCapabilities(&caps))
+        return TRUE;  // Unknown: better a Sleep that does nothing than none on a laptop.
+    return caps.SystemS1 || caps.SystemS2 || caps.SystemS3 || caps.AoAc;
 }
 
 STARTHOOK_API HRESULT __stdcall StartShell_Execute(const wchar_t* file, const wchar_t* parameters, const wchar_t* verb,
@@ -131,6 +227,7 @@ STARTHOOK_API HRESULT __stdcall StartShell_Execute(const wchar_t* file, const wc
 
     RunDetachedSta([file = std::wstring(file), parameters = std::wstring(parameters ? parameters : L""),
                     verb = std::wstring(verb ? verb : L""), directory = std::wstring(directory ? directory : L"")] {
+        RefreshEnvironment();
         SHELLEXECUTEINFOW info{sizeof(info)};
         // Error UI stays on: a mistyped command should say so, like the Run dialog does.
         info.fMask = SEE_MASK_NOASYNC | SEE_MASK_DOENVSUBST;

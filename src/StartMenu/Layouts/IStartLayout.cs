@@ -18,6 +18,11 @@ internal interface IStartLayout
     /// <summary>Where typing goes. Null for a layout without a search box.</summary>
     TextBox? SearchBox { get; }
 
+    /// <summary>
+    /// Controls along the bottom that the undo bar has to stay above. Null if it fits between them.
+    /// </summary>
+    FrameworkElement? BottomControls => null;
+
     /// <summary>The menu is about to show: put focus where typing should go.</summary>
     void OnShowing();
 

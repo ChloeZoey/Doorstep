@@ -47,6 +47,9 @@ STARTHOOK_API LONGLONG __stdcall StartHook_LastEventTimestamp();
 // Copies up to maxCount Start button rects (physical screen px). Returns the total number known.
 STARTHOOK_API int __stdcall StartHook_GetStartButtons(RECT* rects, int maxCount);
 
+// Whether a click at this screen point (physical px) would land on a Start button. Diagnostics.
+STARTHOOK_API BOOL __stdcall StartHook_HitTest(int x, int y);
+
 // Diagnostics for the Start button locator thread.
 STARTHOOK_API void __stdcall StartHook_GetDiagnostics(int* uiaStage, HRESULT* uiaHr, int* uiaScans);
 
@@ -75,6 +78,9 @@ STARTHOOK_API HRESULT __stdcall StartApps_Enumerate(const wchar_t* iconCacheDir,
 // Launches an app (verb null = default, L"runas" = as administrator) on a background STA thread,
 // so UAC or slow shell handlers never block the caller. Returns immediately.
 STARTHOOK_API HRESULT __stdcall StartApps_Invoke(const wchar_t* parsingName, const wchar_t* verb);
+
+// Whether the PC can sleep at all: S1 to S3, or Modern Standby.
+STARTHOOK_API BOOL __stdcall StartPower_CanSleep();
 
 // ShellExecuteEx on a background STA thread: opens a file, folder, URL or command. verb null =
 // default, L"runas" = as administrator. Environment variables in file are expanded.

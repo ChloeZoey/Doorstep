@@ -27,7 +27,11 @@
                 BorderThickness="0">
                 <StackPanel Orientation="Horizontal" Spacing="12">
                     <PersonPicture x:Name="UserPicture" Width="32" Height="32" />
-                    <TextBlock x:Name="UserName" VerticalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}" />
+                    <TextBlock
+                        x:Name="UserName"
+                        VerticalAlignment="Center"
+                        Style="{ThemeResource CaptionTextBlockStyle}"
+                        TextTrimming="CharacterEllipsis" />
                 </StackPanel>
             </Button>
 

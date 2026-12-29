@@ -6,17 +6,24 @@ namespace Doorstep.Apps;
 /// </summary>
 internal static class AppSearch
 {
-    public static List<AppEntry> Rank(string query, IReadOnlyList<AppEntry> apps, Func<AppEntry, int> launchCount, int max = 12)
+    /// <summary>
+    /// Best first, with each app's score. A score under 500 is a weak match: letters inside a
+    /// word, or scattered through the name.
+    /// </summary>
+    public static List<(AppEntry App, int Score)> Rank(string query, IReadOnlyList<AppEntry> apps, Func<AppEntry, int> launchCount, int max = 12)
     {
         string q = query.Trim().ToLowerInvariant();
         if (q.Length == 0)
             return [];
 
         string[] tokens = q.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        q = string.Join(' ', tokens);
         var scored = new List<(AppEntry App, int Score)>();
         foreach (var app in apps)
         {
-            int score = tokens.Length == 1 ? Score(app, q) : ScoreTokens(app, tokens);
+            int score = app.SearchName == q ? 2000                 // The whole name beats any other match...
+                : app.TargetStem == q ? 1900                   // ...then the program's: "cmd" -> Command Prompt
+                : tokens.Length == 1 ? Score(app, q) : ScoreTokens(app, tokens);
             if (score <= 0)
                 continue;
             // Frequently used apps win ties and near-ties.
@@ -29,7 +36,7 @@ internal static class AppSearch
             int byScore = b.Score.CompareTo(a.Score);
             return byScore != 0 ? byScore : a.App.Name.Length.CompareTo(b.App.Name.Length);
         });
-        return scored.Take(max).Select(s => s.App).ToList();
+        return scored.Take(max).ToList();
     }
 
     internal static int Score(AppEntry app, string q)
@@ -47,7 +54,7 @@ internal static class AppSearch
             return 700;                                            // "vsc" -> Visual Studio Code
 
         if (app.TargetStem is { } stem && stem.StartsWith(q, StringComparison.Ordinal))
-            return 650;                                            // "cmd" -> Command Prompt
+            return 650;                                            // "powersh" -> Windows PowerShell
 
         int substring = name.IndexOf(q, StringComparison.Ordinal);
         if (substring >= 0)

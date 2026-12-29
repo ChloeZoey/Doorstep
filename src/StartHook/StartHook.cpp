@@ -19,6 +19,8 @@ namespace
 {
 constexpr WORD kMaskVk = 0xE8;  // Unassigned virtual key; used to "disguise" a lone Win release.
 constexpr DWORD kUiaRefreshMs = 5000;
+constexpr ULONGLONG kHoverRefreshMs = 400;  // At most one re-locate per this while over a taskbar.
+constexpr DWORD kEscRepeatMs = 1200;        // Longer than any keyboard repeat delay.
 
 HWND g_target = nullptr;
 UINT g_message = 0;
@@ -39,14 +41,24 @@ std::atomic<HRESULT> g_uiaHr{S_OK};  // Diagnostics: last failing HRESULT on the
 std::atomic<int> g_uiaScans{0};
 std::atomic<LONGLONG> g_lastEventQpc{0};
 
+// A Start button and the taskbar it sits on, both as they were at the last scan.
+struct StartButton
+{
+    HWND taskbar;
+    RECT taskbarRect;
+    RECT rect;
+};
+
 SRWLOCK g_rectLock = SRWLOCK_INIT;
-std::vector<RECT> g_startRects;  // Guarded by g_rectLock.
+std::vector<StartButton> g_startButtons;  // Guarded by g_rectLock.
 
 // Hook-thread-only state.
 bool g_winDown = false;
 bool g_winCombo = false;
 bool g_swallowLeftUp = false;
 bool g_swallowEscUp = false;
+DWORD g_lastEscDown = 0;
+ULONGLONG g_lastHoverRefresh = 0;
 
 HMODULE ThisModule()
 {
@@ -68,20 +80,55 @@ bool IsKeyDown(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
 bool TriggerOn(int trigger) { return (g_triggers.load(std::memory_order_relaxed) & trigger) != 0; }
 
+// Whether a Win key is really still held. Its release is missed when the lock screen or an
+// administrator window has the input by then (Win+L, or Win+1 to such a window), and the next
+// press would otherwise pass for auto-repeat of the old one.
+bool WinHeld()
+{
+    if (g_winDown && !IsKeyDown(VK_LWIN) && !IsKeyDown(VK_RWIN))
+        g_winDown = g_winCombo = false;
+    return g_winDown;
+}
+
 bool HitStartButton(POINT pt)
 {
+    HWND taskbar = nullptr;
     AcquireSRWLockShared(&g_rectLock);
-    bool hit = false;
-    for (const RECT& r : g_startRects)
+    for (const StartButton& b : g_startButtons)
     {
+        // An auto-hidden taskbar slides, taking the button along.
+        RECT now{};
+        if (!GetWindowRect(b.taskbar, &now))
+            continue;
+        RECT r = b.rect;
+        OffsetRect(&r, now.left - b.taskbarRect.left, now.top - b.taskbarRect.top);
         if (PtInRect(&r, pt))
         {
-            hit = true;
+            taskbar = b.taskbar;
             break;
         }
     }
     ReleaseSRWLockShared(&g_rectLock);
-    return hit;
+    // Something may cover the taskbar there: a full-screen browser, game or remote desktop.
+    return taskbar && GetAncestor(WindowFromPoint(pt), GA_ROOT) == taskbar;
+}
+
+// Opening or closing an app moves the Start button of a centered taskbar. The pointer has to cross
+// the taskbar to reach it, so look again then instead of trusting a rect that's seconds old.
+void RefreshOnHover(POINT pt)
+{
+    bool over = false;
+    AcquireSRWLockShared(&g_rectLock);
+    for (const StartButton& b : g_startButtons)
+        over = over || PtInRect(&b.taskbarRect, pt);
+    ReleaseSRWLockShared(&g_rectLock);
+    if (!over)
+        return;
+    const ULONGLONG now = GetTickCount64();
+    if (now - g_lastHoverRefresh < kHoverRefreshMs)
+        return;
+    g_lastHoverRefresh = now;
+    SetEvent(g_uiaRefresh);
 }
 
 KEYBDINPUT MakeKey(WORD vk, DWORD flags)
@@ -109,7 +156,7 @@ LRESULT CALLBACK KeyboardProc(int code, WPARAM wParam, LPARAM lParam)
     {
         if (down)
         {
-            if (!g_winDown)  // Ignore auto-repeat.
+            if (!WinHeld())  // Ignore auto-repeat.
             {
                 g_winDown = true;
                 // Ctrl/Alt/Shift already held: it's a chord, leave it to the system.
@@ -144,10 +191,14 @@ LRESULT CALLBACK KeyboardProc(int code, WPARAM wParam, LPARAM lParam)
     if (k->vkCode == VK_ESCAPE)
     {
         if (down && TriggerOn(StartHookTrigger_CtrlEsc) && IsKeyDown(VK_CONTROL) && !IsKeyDown(VK_MENU) &&
-            !IsKeyDown(VK_SHIFT) && !g_winDown)
+            !IsKeyDown(VK_SHIFT) && !WinHeld())
         {
+            // Holding the keys repeats Esc: open or close once, not over and over.
+            const bool repeat = g_swallowEscUp && k->time - g_lastEscDown < kEscRepeatMs;
             g_swallowEscUp = true;
-            PostEvent(StartHookEvent_CtrlEsc);
+            g_lastEscDown = k->time;
+            if (!repeat)
+                PostEvent(StartHookEvent_CtrlEsc);
             return 1;
         }
         if (!down && g_swallowEscUp)
@@ -171,8 +222,13 @@ LRESULT CALLBACK MouseProc(int code, WPARAM wParam, LPARAM lParam)
 
     switch (wParam)
     {
+    case WM_MOUSEMOVE:
+        if (TriggerOn(StartHookTrigger_StartButton))
+            RefreshOnHover(m->pt);
+        break;
     case WM_LBUTTONDOWN:
-        if (g_winDown)
+        g_swallowLeftUp = false;  // Its release was missed if a UAC or lock screen came up between.
+        if (WinHeld())
         {
             g_winCombo = true;
             break;
@@ -257,7 +313,7 @@ void LocateStartButtons(IUIAutomation* uia, IUIAutomationCondition* condition)
     const std::vector<HWND> taskbars = FindTaskbars();
     g_uiaStage = 10 + static_cast<int>(taskbars.size());
 
-    std::vector<RECT> rects;
+    std::vector<StartButton> buttons;
     for (HWND hwnd : taskbars)
     {
         IUIAutomationElement* root = nullptr;
@@ -273,9 +329,10 @@ void LocateStartButtons(IUIAutomation* uia, IUIAutomationCondition* condition)
             g_uiaHr = hr;
         if (SUCCEEDED(hr) && button)
         {
-            RECT r{};
-            if (SUCCEEDED(button->get_CurrentBoundingRectangle(&r)) && r.right > r.left && r.bottom > r.top)
-                rects.push_back(r);
+            StartButton b{hwnd, {}, {}};
+            if (SUCCEEDED(button->get_CurrentBoundingRectangle(&b.rect)) && b.rect.right > b.rect.left &&
+                b.rect.bottom > b.rect.top && GetWindowRect(hwnd, &b.taskbarRect))
+                buttons.push_back(b);
             button->Release();
         }
         root->Release();
@@ -283,11 +340,14 @@ void LocateStartButtons(IUIAutomation* uia, IUIAutomationCondition* condition)
 
     bool changed;
     AcquireSRWLockExclusive(&g_rectLock);
-    changed = rects.size() != g_startRects.size() ||
-              (!rects.empty() && memcmp(rects.data(), g_startRects.data(), rects.size() * sizeof(RECT)) != 0);
+    changed = buttons.size() != g_startButtons.size();
+    for (size_t i = 0; !changed && i < buttons.size(); ++i)
+        changed = buttons[i].taskbar != g_startButtons[i].taskbar ||
+                  !EqualRect(&buttons[i].taskbarRect, &g_startButtons[i].taskbarRect) ||
+                  !EqualRect(&buttons[i].rect, &g_startButtons[i].rect);
     if (changed)
-        g_startRects.swap(rects);
-    const int count = static_cast<int>(g_startRects.size());
+        g_startButtons.swap(buttons);
+    const int count = static_cast<int>(g_startButtons.size());
     ReleaseSRWLockExclusive(&g_rectLock);
 
     g_uiaScans.fetch_add(1);
@@ -327,10 +387,12 @@ DWORD WINAPI UiaThreadProc(LPVOID)
     if (uia && condition)
     {
         HANDLE waits[2] = {g_uiaStop, g_uiaRefresh};
+        DWORD wait;
         do
         {
             LocateStartButtons(uia, condition);
-        } while (WaitForMultipleObjects(2, waits, FALSE, kUiaRefreshMs) != WAIT_OBJECT_0);
+            wait = WaitForMultipleObjects(2, waits, FALSE, kUiaRefreshMs);
+        } while (wait == WAIT_TIMEOUT || wait == WAIT_OBJECT_0 + 1);
     }
 
     if (condition)
@@ -361,13 +423,20 @@ STARTHOOK_API HRESULT __stdcall StartHook_Install(HWND target, UINT message)
     g_target = target;
     g_message = message;
     g_enabled = true;
+    g_winDown = g_winCombo = g_swallowLeftUp = g_swallowEscUp = false;
+    // Made before the hook thread, which signals the refresh event.
+    g_uiaStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_uiaRefresh = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
     g_hookReady = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     g_hookThread = CreateThread(nullptr, 0, HookThreadProc, nullptr, 0, &g_hookThreadId);
     if (!g_hookThread)
     {
+        const HRESULT hr = HRESULT_FROM_WIN32(GetLastError());
         CloseHandleSafe(g_hookReady);
-        return HRESULT_FROM_WIN32(GetLastError());
+        CloseHandleSafe(g_uiaStop);
+        CloseHandleSafe(g_uiaRefresh);
+        return hr;
     }
     WaitForSingleObject(g_hookReady, INFINITE);
     CloseHandleSafe(g_hookReady);
@@ -375,11 +444,11 @@ STARTHOOK_API HRESULT __stdcall StartHook_Install(HWND target, UINT message)
     {
         WaitForSingleObject(g_hookThread, INFINITE);
         CloseHandleSafe(g_hookThread);
+        CloseHandleSafe(g_uiaStop);
+        CloseHandleSafe(g_uiaRefresh);
         return g_hookResult;
     }
 
-    g_uiaStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    g_uiaRefresh = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     g_uiaThread = CreateThread(nullptr, 0, UiaThreadProc, nullptr, 0, nullptr);
     return S_OK;
 }
@@ -395,8 +464,15 @@ STARTHOOK_API void __stdcall StartHook_Uninstall()
     if (g_uiaThread)
     {
         SetEvent(g_uiaStop);
-        WaitForSingleObject(g_uiaThread, 2000);
+        const bool exited = WaitForSingleObject(g_uiaThread, 2000) == WAIT_OBJECT_0;
         CloseHandleSafe(g_uiaThread);
+        if (!exited)
+        {
+            // Still inside a call to a busy Explorer, and it waits on these when that returns, so
+            // leave them open for it. A later install makes its own.
+            g_uiaStop = g_uiaRefresh = nullptr;
+            return;
+        }
     }
     CloseHandleSafe(g_uiaStop);
     CloseHandleSafe(g_uiaRefresh);
@@ -424,12 +500,14 @@ STARTHOOK_API void __stdcall StartHook_GetDiagnostics(int* uiaStage, HRESULT* ui
         *uiaScans = g_uiaScans.load();
 }
 
+STARTHOOK_API BOOL __stdcall StartHook_HitTest(int x, int y) { return HitStartButton(POINT{x, y}); }
+
 STARTHOOK_API int __stdcall StartHook_GetStartButtons(RECT* rects, int maxCount)
 {
     AcquireSRWLockShared(&g_rectLock);
-    const int count = static_cast<int>(g_startRects.size());
+    const int count = static_cast<int>(g_startButtons.size());
     for (int i = 0; i < count && i < maxCount && rects; ++i)
-        rects[i] = g_startRects[i];
+        rects[i] = g_startButtons[i].rect;
     ReleaseSRWLockShared(&g_rectLock);
     return count;
 }

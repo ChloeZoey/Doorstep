@@ -13,6 +13,7 @@
 
         <ListView
             x:Name="List"
+            AutomationProperties.Name="Search results"
             Padding="8,0,8,16"
             ContextRequested="OnContextRequested"
             IsItemClickEnabled="True"
@@ -20,7 +21,7 @@
             SelectionMode="Single">
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="search:SearchResult">
-                    <Grid Height="48" AutomationProperties.Name="{x:Bind AutomationName}" ColumnSpacing="14">
+                    <Grid MinHeight="48" AutomationProperties.Name="{x:Bind AutomationName}" ColumnSpacing="14">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="28" />
                             <ColumnDefinition Width="*" />

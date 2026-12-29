@@ -32,13 +32,13 @@
             </Style>
 
             <DataTemplate x:Key="AppRowTemplate" x:DataType="apps:AppEntry">
-                <Grid Height="42" ColumnSpacing="12">
+                <Grid MinHeight="42" ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="32" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <Image Width="32" Height="32" Source="{x:Bind Icon}" />
-                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="NameText" Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
                 </Grid>
             </DataTemplate>
         </ResourceDictionary>
@@ -70,8 +70,9 @@
                 <Grid Grid.Column="2">
                     <TextBox
                         x:Name="SearchBoxElement"
-                        Height="34"
+                        MinHeight="34"
                         Padding="12,6,36,0"
+                        VerticalAlignment="Center"
                         AutomationProperties.Name="Search"
                         IsSpellCheckEnabled="False"
                         PlaceholderText="Search…"
@@ -110,7 +111,7 @@
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="local:SideEntry">
                             <Grid
-                                Height="38"
+                                MinHeight="38"
                                 AutomationProperties.Name="{x:Bind Name}"
                                 Background="Transparent"
                                 ColumnSpacing="12"
@@ -199,7 +200,7 @@
                     Visibility="Collapsed">
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="search:SearchResult">
-                            <Grid Height="42" AutomationProperties.Name="{x:Bind Title}" ColumnSpacing="12">
+                            <Grid MinHeight="42" AutomationProperties.Name="{x:Bind Title}" ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="32" />
                                     <ColumnDefinition Width="*" />
@@ -207,7 +208,7 @@
                                 <Image Width="24" Height="24" Source="{x:Bind Icon}" Visibility="{x:Bind ImageVisibility}" />
                                 <FontIcon FontSize="18" Glyph="{x:Bind Glyph}" Visibility="{x:Bind GlyphVisibility}" />
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                    <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="NameText" Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" />
                                     <TextBlock
                                         FontSize="12"
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
@@ -227,10 +228,10 @@
                     Visibility="Collapsed" />
             </Grid>
 
-            <controls:SearchResultsView x:Name="SearchView" Grid.Row="1" Padding="8,8,8,0" Visibility="Collapsed" />
+            <controls:SearchResultsView x:Name="SearchView" Grid.Row="1" Margin="8,8,8,0" Visibility="Collapsed" />
 
             <!-- Footer: tabs, and the session -->
-            <Grid Grid.Row="2" Padding="8,6" ColumnSpacing="4" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+            <Grid x:Name="BottomBar" Grid.Row="2" Padding="8,6" ColumnSpacing="4" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />

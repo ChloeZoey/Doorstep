@@ -94,7 +94,7 @@ internal sealed class RecommendedService : IDisposable
             _recentFiles = await _worker.Run(() => FilesNative.Recent(want + Math.Min(hidden.Count, 40))
                 .Where(hit => !hidden.Contains(hit.Path))
                 .Take(want)
-                .Select(hit => SearchEngine.ToResult(hit, hit.Time is { } t ? SearchEngine.RelativeTime(t) : string.Empty))
+                .Select(hit => SearchEngine.ToResult(hit, TimeText(hit.Time)))
                 .ToList(), lane: "recent");
         }
         catch (OperationCanceledException)
@@ -103,9 +103,24 @@ internal sealed class RecommendedService : IDisposable
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Recent files failed: {ex}");
+            ErrorLog.Write("Recent files", ex);
             _recentFiles = [];
         }
+        Rebuild();
+    }
+
+    private static string TimeText(DateTime? time) => time is { } t ? SearchEngine.RelativeTime(t) : string.Empty;
+
+    /// <summary>
+    /// Brings "5m ago" and the like up to date. Only uses the times already read, so it's quick
+    /// enough to run each time the menu opens. UI thread.
+    /// </summary>
+    public void RefreshTimes()
+    {
+        var files = _recentFiles.Select(f => TimeText(f.Time) is var text && text != f.Subtitle ? f.WithSubtitle(text) : f).ToList();
+        if (files.SequenceEqual(_recentFiles))
+            return;
+        _recentFiles = files;
         Rebuild();
     }
 
@@ -153,6 +168,18 @@ internal sealed class RecommendedService : IDisposable
         _recentFiles.Remove(item);
         Rebuild();
         ScheduleRefresh(); // Backfill from further down the recent list.
+    }
+
+    /// <summary>Takes back <see cref="Hide"/>.</summary>
+    public void Unhide(SearchResult item)
+    {
+        if ((item.App?.ParsingName ?? item.Path) is not { } key)
+            return;
+        _state.ShowInRecommended(key);
+        if (item.App is null && !_recentFiles.Any(f => string.Equals(f.Path, item.Path, StringComparison.OrdinalIgnoreCase)))
+            _recentFiles.Add(item); // (Rebuild puts it in its place, by time.)
+        Rebuild();
+        ScheduleRefresh();
     }
 
     public void Dispose() => _watcher?.Dispose();

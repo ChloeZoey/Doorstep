@@ -1,4 +1,5 @@
 using Microsoft.UI.Input;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -96,8 +97,11 @@ public sealed partial class StartWindow
             return;
         _activeGrip = grip;
         Win32.GetCursorPos(out _resizeStartCursor);
-        var size = S.Layout.SizeFor(S.Layout.Style);
-        _resizeStartSize = new MenuSize { Width = size.Width, Height = size.Height };
+        // From the size on screen: the saved one can be bigger than this screen has room for.
+        var display = _display ?? DisplayArea.Primary;
+        var size = ScaledSize(display);
+        double scale = ScaleFor(display);
+        _resizeStartSize = new MenuSize { Width = size.Width / scale, Height = size.Height / scale };
         e.Handled = true;
     }
 
@@ -109,6 +113,8 @@ public sealed partial class StartWindow
         double scale = Win32.GetDpiForWindow(_hwnd) / 96.0;
         double dx = (cursor.X - _resizeStartCursor.X) / scale;
         double dy = (cursor.Y - _resizeStartCursor.Y) / scale;
+        if (dx == 0 && dy == 0 && _resizeSize is null)
+            return; // Only a click so far.
 
         // A centered side grows on both sides, so it takes twice the pointer's movement.
         double xFactor = _anchorX == Anchor.Center ? 2 : 1;
@@ -121,14 +127,18 @@ public sealed partial class StartWindow
         if (sides.HasFlag(Sides.Bottom)) height += dy * yFactor;
         if (sides.HasFlag(Sides.Top)) height -= dy * yFactor;
 
-        // No bigger than the screen's work area, and within the settings' limits.
-        var work = _display?.WorkArea;
-        double maxWidth = Math.Min(LayoutSettings.MaxWidth, work is { } w ? w.Width / scale : double.MaxValue);
-        double maxHeight = Math.Min(LayoutSettings.MaxHeight, work is { } h ? h.Height / scale : double.MaxValue);
+        // No bigger than the screen has room for, and within the settings' limits. The side that
+        // isn't dragged keeps its saved size, even one too big for this screen.
+        var work = TaskbarOn(_display ?? DisplayArea.Primary).Area;
+        double maxWidth = Math.Min(LayoutSettings.MaxWidth, work.Width / scale);
+        double maxHeight = Math.Min(LayoutSettings.MaxHeight, work.Height / scale);
+        var saved = S.Layout.SizeFor(S.Layout.Style);
         _resizeSize = new MenuSize
         {
-            Width = Math.Round(Math.Clamp(width, LayoutSettings.MinWidth, Math.Max(LayoutSettings.MinWidth, maxWidth))),
-            Height = Math.Round(Math.Clamp(height, LayoutSettings.MinHeight, Math.Max(LayoutSettings.MinHeight, maxHeight))),
+            Width = (sides & (Sides.Left | Sides.Right)) == 0 ? saved.Width
+                : Math.Round(Math.Clamp(width, LayoutSettings.MinWidth, Math.Max(LayoutSettings.MinWidth, maxWidth))),
+            Height = (sides & (Sides.Top | Sides.Bottom)) == 0 ? saved.Height
+                : Math.Round(Math.Clamp(height, LayoutSettings.MinHeight, Math.Max(LayoutSettings.MinHeight, maxHeight))),
         };
         AppWindow.MoveAndResize(ComputeBounds(null, keepDisplay: true));
         e.Handled = true;

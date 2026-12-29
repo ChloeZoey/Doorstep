@@ -56,6 +56,19 @@ public sealed class StartSettings
         Recommended ??= new();
         HiddenApps = (HiddenApps ?? []).Where(h => !string.IsNullOrWhiteSpace(h)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
+        // Numbers and unknown names come through as values that aren't defined.
+        var fresh = new StartSettings();
+        Appearance.Backdrop = Valid(Appearance.Backdrop, fresh.Appearance.Backdrop);
+        Appearance.Theme = Valid(Appearance.Theme, fresh.Appearance.Theme);
+        Appearance.Corners = Valid(Appearance.Corners, fresh.Appearance.Corners);
+        Layout.Style = Valid(Layout.Style, fresh.Layout.Style);
+        Layout.LaunchpadDensity = Valid(Layout.LaunchpadDensity, fresh.Layout.LaunchpadDensity);
+        Layout.IconSize = Valid(Layout.IconSize, fresh.Layout.IconSize);
+        Layout.StartPage = Valid(Layout.StartPage, fresh.Layout.StartPage);
+        Position.Placement = Valid(Position.Placement, fresh.Position.Placement);
+        Position.Monitor = Valid(Position.Monitor, fresh.Position.Monitor);
+        Search.Engine = Valid(Search.Engine, fresh.Search.Engine);
+
         Search.MaxFileResults = Math.Clamp(Search.MaxFileResults, 1, 20);
         Search.Normalize();
         Recommended.Count = Math.Clamp(Recommended.Count, 2, 24);
@@ -72,12 +85,11 @@ public sealed class StartSettings
                 Height = Math.Clamp(p.Value.Height, LayoutSettings.MinHeight, LayoutSettings.MaxHeight),
             });
         Layout.AppList10Width = Math.Clamp(Layout.AppList10Width, LayoutSettings.MinAppList10Width, LayoutSettings.MaxAppList10Width);
-        Layout.PinnedColumns = Math.Clamp(Layout.PinnedColumns, LayoutSettings.MinColumns, LayoutSettings.MaxColumns);
         Position.Margin = Math.Clamp(Position.Margin, 0, 64);
         Footer.Folders = (Footer.Folders ?? []).Distinct().Where(Enum.IsDefined).ToList();
-        if (!Enum.IsDefined(Layout.Style))
-            Layout.Style = MenuStyle.Windows11;
     }
+
+    private static T Valid<T>(T value, T fallback) where T : struct, Enum => Enum.IsDefined(value) ? value : fallback;
 }
 
 public sealed class AppearanceSettings
@@ -97,7 +109,6 @@ public sealed class LayoutSettings
     // The real limit is the screen: the menu is fitted to the work area when it opens and while
     // it's resized. These only stop a hand-edited file from asking for something absurd.
     public const double MinWidth = 420, MaxWidth = 4000, MinHeight = 400, MaxHeight = 2400;
-    public const int MinColumns = 3, MaxColumns = 10;
 
     public MenuStyle Style { get; set; } = MenuStyle.Windows11;
 
@@ -179,7 +190,6 @@ public sealed class LayoutSettings
 
     public double Width { get; set; } = 642;
     public double Height { get; set; } = 726;
-    public int PinnedColumns { get; set; } = 6;
     public IconSize IconSize { get; set; } = IconSize.Medium;
     public bool ShowRecommended { get; set; } = true;
     public StartPage StartPage { get; set; } = StartPage.Home;
@@ -256,22 +266,25 @@ public sealed class SearchSettings
 
     internal void Normalize()
     {
-        if (!Enum.IsDefined(Engine))
-            Engine = WebSearchEngine.DuckDuckGo;
-        if (string.IsNullOrWhiteSpace(WebSearchUrl) || !WebSearchUrl.Contains("%s", StringComparison.Ordinal) ||
-            !(WebSearchUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-              WebSearchUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))
+        if (!IsSearchAddress(WebSearchUrl))
             WebSearchUrl = DefaultWebSearchUrl;
-        // Settings from before there was a choice of engine: the old default (Bing) gives way to
-        // the new one; an address someone typed in stays theirs.
-        if (Engine == WebSearchEngine.DuckDuckGo && WebSearchUrl != DefaultWebSearchUrl)
+        // Settings from before there was a choice of engine: an address someone typed in stays
+        // theirs. A built-in engine's address isn't one (it's the old default, Bing, or left over
+        // from the engine chosen before), so it gives way to the chosen engine.
+        if (Engine == WebSearchEngine.DuckDuckGo)
         {
-            if (WebSearchUrl == OldDefaultWebSearchUrl)
+            if (Engines.Any(e => e.Url == WebSearchUrl))
                 WebSearchUrl = DefaultWebSearchUrl;
             else
                 Engine = WebSearchEngine.Custom;
         }
     }
+
+    /// <summary>A web address with a place for the query.</summary>
+    public static bool IsSearchAddress([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? address) =>
+        address is not null && address.Contains("%s", StringComparison.Ordinal) &&
+        System.Uri.TryCreate(address.Replace("%s", "x", StringComparison.Ordinal), UriKind.Absolute, out var uri) &&
+        uri.Scheme is "http" or "https";
 
     /// <summary>Files and folders from the Windows Search index.</summary>
     public bool Files { get; set; } = true;

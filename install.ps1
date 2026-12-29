@@ -5,6 +5,7 @@ Installs Doorstep for the current user.
 .DESCRIPTION
 Copies the program (from a release zip, or built with build.ps1 -Publish) to %LOCALAPPDATA%\Programs\Doorstep, adds a
 Start menu shortcut, starts it with Windows and launches it. No administrator rights needed.
+To remove it: Settings > Apps > Installed apps, or uninstall.ps1.
 
 -Elevated also lets the menu open while an administrator window has focus (Windows doesn't send
 keyboard input to a normal app's hooks then). It asks for administrator rights once to copy a
@@ -19,9 +20,8 @@ program you run, and would then get administrator rights without a prompt.
 #>
 [CmdletBinding()]
 param(
-    # In a release zip the program is in app\ beside this script; in the repository, dist\x64.
-    [string] $Source = $(if (Test-Path (Join-Path $PSScriptRoot 'app')) { Join-Path $PSScriptRoot 'app' }
-        else { Join-Path $PSScriptRoot 'dist\x64' }),
+    # The program's folder. By default app\ beside this script (in a release zip) or dist\x64 (in the repository).
+    [string] $Source,
     [string] $InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\Doorstep'),
     [switch] $Elevated,
     [switch] $NoAutostart,
@@ -31,12 +31,19 @@ param(
     [string] $RegisterHostFor
 )
 $ErrorActionPreference = 'Stop'
+# (Not in param: with "powershell -File", $PSScriptRoot is still empty there.)
+if (-not $Source) {
+    $Source = Join-Path $PSScriptRoot 'app'
+    if (-not (Test-Path $Source)) { $Source = Join-Path $PSScriptRoot 'dist\x64' }
+}
 
 $HostDir = Join-Path $env:ProgramFiles 'Doorstep'
 $TaskPath = '\Doorstep\'
 $TaskName = 'HookHost'
 $ShortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'Doorstep.lnk'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Doorstep'
+$InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir).TrimEnd('\')
 
 function Test-Administrator {
     $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -65,8 +72,23 @@ if ($RegisterHostFor) {
 }
 
 # --- Per-user install -----------------------------------------------------------------------
-$running = Get-Process Doorstep -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -and $_.Path.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase) }
+$upgrade = Test-Path (Join-Path $InstallDir 'Doorstep.exe')
+# Everything else in the folder is deleted, so it must be ours.
+if (-not $upgrade -and (Test-Path $InstallDir) -and (Get-ChildItem $InstallDir -Force | Select-Object -First 1)) {
+    throw "$InstallDir already has other files in it. Choose an empty or new folder, such as $(Join-Path $InstallDir 'Doorstep')."
+}
+
+$session = (Get-Process -Id $PID).SessionId # Not another signed-in user's copy.
+function Get-Doorstep { Get-Process Doorstep -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session }
+$all = Get-Doorstep
+if ($all | Where-Object { -not $_.Path }) {
+    Start-Sleep -Seconds 2 # One that is just closing hides its path too.
+    $all = Get-Doorstep
+}
+if ($all | Where-Object { -not $_.Path }) {
+    throw 'Doorstep is running as administrator, so it cannot be closed from here. End it in Task Manager (run as administrator) and try again.'
+}
+$running = $all | Where-Object { $_.Path.StartsWith("$InstallDir\", [StringComparison]::OrdinalIgnoreCase) }
 if ($running) {
     Write-Host 'Closing the installed copy of Doorstep...'
     $running | Stop-Process
@@ -74,9 +96,12 @@ if ($running) {
 }
 
 New-Item -ItemType Directory -Force $InstallDir | Out-Null
-robocopy $Source $InstallDir /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+# Few retries: the default is a million, 30 seconds apart, for a file that's in use.
+robocopy $Source $InstallDir /MIR /R:3 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "Copying files failed (robocopy exit code $LASTEXITCODE)." }
 $exe = Join-Path $InstallDir 'Doorstep.exe'
+# Kept with the program, for when the download is long gone.
+Copy-Item (Join-Path $PSScriptRoot 'uninstall.ps1') $InstallDir -Force
 Write-Host "Installed to $InstallDir"
 
 if (-not $NoShortcut) {
@@ -89,10 +114,35 @@ if (-not $NoShortcut) {
     Write-Host "Shortcut: $ShortcutPath"
 }
 
-if (-not $NoAutostart) {
-    # Same value format the app's own "Start with Windows" switch writes.
+# Lists it in Settings > Apps > Installed apps, with an Uninstall button.
+New-Item $UninstallKey -Force | Out-Null
+$size = [int]((Get-ChildItem $InstallDir -Recurse -File | Measure-Object Length -Sum).Sum / 1KB)
+$entry = @{
+    DisplayName     = 'Doorstep'
+    DisplayVersion  = ((Get-Item $exe).VersionInfo.ProductVersion -split '\+')[0]
+    DisplayIcon     = $exe
+    Publisher       = 'ChloeZoey'
+    URLInfoAbout    = 'https://github.com/ChloeZoey/Doorstep'
+    InstallLocation = $InstallDir
+    InstallDate     = Get-Date -Format 'yyyyMMdd'
+    UninstallString = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\uninstall.ps1`" -InstallDir `"$InstallDir`" -FromSettings"
+}
+foreach ($name in $entry.Keys) { Set-ItemProperty $UninstallKey -Name $name -Value $entry[$name] }
+foreach ($name in 'NoModify', 'NoRepair') { Set-ItemProperty $UninstallKey -Name $name -Value 1 -Type DWord }
+Set-ItemProperty $UninstallKey -Name 'EstimatedSize' -Value $size -Type DWord
+
+# An update leaves "Start with Windows" as the user set it.
+if (-not $NoAutostart -and -not $upgrade) {
+    # Same value format the app's own switch writes.
     Set-ItemProperty $RunKey -Name 'Doorstep' -Value "`"$exe`""
     Write-Host 'Starts with Windows.'
+}
+
+# The helper takes over the menu's input, so an old one would keep its old bugs in the new version.
+if (-not $Elevated -and (Test-Path (Join-Path $HostDir 'StartHook.dll'))) {
+    $Elevated = [bool]('StartHook.dll', 'StartHookHost.exe' | Where-Object {
+            (Get-FileHash (Join-Path $HostDir $_)).Hash -ne (Get-FileHash (Join-Path $Source $_)).Hash })
+    if ($Elevated) { Write-Host 'The helper for administrator windows needs updating too.' }
 }
 
 if ($Elevated) {
@@ -103,12 +153,22 @@ if ($Elevated) {
         Write-Host 'Asking for administrator rights to set up the helper for administrator windows...'
         $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"",
             '-Source', "`"$Source`"", '-RegisterHostFor', "`"$account`"")
-        $process = Start-Process powershell.exe -Verb RunAs -ArgumentList $arguments -Wait -PassThru
-        if ($process.ExitCode -ne 0) { Write-Warning 'The helper was not set up; everything else is installed.' }
+        # Saying no to the prompt is an error here; the rest of the install still counts.
+        try { $process = Start-Process powershell.exe -Verb RunAs -ArgumentList $arguments -Wait -PassThru }
+        catch { $process = $null }
+        if (-not $process -or $process.ExitCode -ne 0) {
+            Write-Warning 'The helper was not set up or updated; everything else is installed.'
+        }
     }
 }
 
 if (-not $NoLaunch) {
-    Start-Process $exe
+    if (Test-Administrator) {
+        # Through Explorer, which starts it with normal rights. Started from here it would be an
+        # administrator, and so would every program opened from the menu.
+        Start-Process explorer.exe "`"$exe`""
+    } else {
+        Start-Process $exe
+    }
     Write-Host 'Doorstep is running. Press the Windows key.'
 }

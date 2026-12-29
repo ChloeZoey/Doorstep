@@ -14,6 +14,16 @@ public static class Program
         // --settings, opens the settings window in a separate, short-lived process: WinUI keeps
         // a closed window's memory, so hosting it in the menu would grow the menu with every
         // open. When this process exits, all of it goes back to Windows.
+        // Programs opened from the menu inherit this folder, and the one we were started in can't
+        // be renamed or deleted while we run.
+        try
+        {
+            Environment.CurrentDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+        }
+
         bool settingsOnly = args.Contains(SettingsArgument, StringComparer.OrdinalIgnoreCase);
         Mutex? menuMutex = null;
         if (!settingsOnly)

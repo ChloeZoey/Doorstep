@@ -38,6 +38,50 @@ public sealed class StartState
     /// its group's grid. Kept in step with <see cref="Pins"/> by the layout (TileBoard.Sync).
     /// </summary>
     public List<TileGroup> TileGroups { get; set; } = [];
+
+    /// <summary>
+    /// Fills in what's missing and drops empty entries, so a damaged or hand-edited file can't trip
+    /// up the menu later. Also gives the dictionaries their comparers back.
+    /// </summary>
+    public void Normalize()
+    {
+        Pins?.RemoveAll(string.IsNullOrWhiteSpace);
+        Usage = Copy(Usage, StringComparer.OrdinalIgnoreCase, u => u is not null);
+        FirstSeen = Copy(FirstSeen, StringComparer.OrdinalIgnoreCase, _ => true);
+        TileSizes = Copy(TileSizes, StringComparer.OrdinalIgnoreCase, s => s is not null);
+        Folders = Copy(Folders, StringComparer.Ordinal, f => f is not null);
+        foreach (var folder in Folders.Values)
+        {
+            folder.Name ??= "Folder";
+            folder.Apps ??= [];
+            folder.Apps.RemoveAll(string.IsNullOrWhiteSpace);
+        }
+        HiddenRecommended ??= [];
+        HiddenRecommended.RemoveAll(string.IsNullOrWhiteSpace);
+        TileGroups ??= [];
+        TileGroups.RemoveAll(g => g is null);
+        foreach (var group in TileGroups)
+        {
+            group.Name ??= "";
+            group.Tiles ??= [];
+            group.Tiles.RemoveAll(t => t is null || string.IsNullOrWhiteSpace(t.Id));
+            foreach (var tile in group.Tiles)
+            {
+                // Far beyond any real board; the layout goes through the rows one by one.
+                tile.Col = Math.Clamp(tile.Col, -1, 100);
+                tile.Row = Math.Clamp(tile.Row, 0, 10000);
+            }
+        }
+    }
+
+    private static Dictionary<string, T> Copy<T>(Dictionary<string, T>? from, StringComparer comparer, Func<T, bool> keep)
+    {
+        var copy = new Dictionary<string, T>(comparer);
+        foreach (var (key, value) in from ?? [])
+            if (keep(value))
+                copy.TryAdd(key, value); // Two spellings of one name: the first wins.
+        return copy;
+    }
 }
 
 public sealed class TileGroup
@@ -76,6 +120,12 @@ internal sealed class StateStore
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _saveTimer;
     private readonly Lock _writeLock = new();
 
+    /// <summary>
+    /// state.json couldn't be read, so the next save copies it aside first. Without a copy nothing
+    /// is saved: the pins in that file would be gone.
+    /// </summary>
+    private bool _keepBadCopy;
+
     public StateStore(Microsoft.UI.Dispatching.DispatcherQueue dispatcher)
     {
         _saveTimer = dispatcher.CreateTimer();
@@ -93,23 +143,35 @@ internal sealed class StateStore
         try
         {
             if (File.Exists(AppPaths.State))
-            {
-                var loaded = JsonSerializer.Deserialize(File.ReadAllBytes(AppPaths.State), StartJsonContext.Default.StartState);
-                if (loaded is not null)
-                {
-                    loaded.Usage = new Dictionary<string, UsageInfo>(loaded.Usage ?? new(), StringComparer.OrdinalIgnoreCase);
-                    loaded.FirstSeen = new Dictionary<string, DateTime>(loaded.FirstSeen ?? new(), StringComparer.OrdinalIgnoreCase);
-                    loaded.HiddenRecommended ??= [];
-                    loaded.Folders = new Dictionary<string, PinFolder>(loaded.Folders ?? new(), StringComparer.Ordinal);
-                    loaded.TileSizes = new Dictionary<string, string>(loaded.TileSizes ?? new(), StringComparer.OrdinalIgnoreCase);
-                    loaded.TileGroups ??= [];
-                    State = loaded;
-                }
-            }
+                State = Read(ReadFile(AppPaths.State));
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"State load failed: {ex}");
+            ErrorLog.Write("state.json couldn't be read; the next save keeps it as state.json.bad", ex);
+            _keepBadCopy = true;
+        }
+    }
+
+    internal static StartState Read(ReadOnlySpan<byte> json)
+    {
+        var state = JsonSerializer.Deserialize(AppPaths.WithoutBom(json), StartJsonContext.Default.StartState) ?? new StartState();
+        state.Normalize();
+        return state;
+    }
+
+    /// <summary>Backup and antivirus programs can hold a file for a moment; wait for them a little.</summary>
+    private static byte[] ReadFile(string path)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return File.ReadAllBytes(path);
+            }
+            catch (IOException) when (attempt < 5)
+            {
+                Thread.Sleep(50);
+            }
         }
     }
 
@@ -248,6 +310,25 @@ internal sealed class StateStore
         OnPinsChanged();
     }
 
+    /// <summary>The pins, their folders and tiles at one moment, for <see cref="RestorePins"/>.</summary>
+    public sealed record PinsCopy(List<string>? Pins, Dictionary<string, PinFolder> Folders, List<TileGroup> TileGroups);
+
+    public PinsCopy CopyPins() => new(
+        State.Pins?.ToList(),
+        State.Folders.ToDictionary(f => f.Key, f => new PinFolder { Name = f.Value.Name, Apps = f.Value.Apps.ToList() }, State.Folders.Comparer),
+        State.TileGroups.Select(g => new TileGroup
+        {
+            Name = g.Name,
+            Tiles = g.Tiles.Select(t => new TilePlace { Id = t.Id, Col = t.Col, Row = t.Row }).ToList(),
+        }).ToList());
+
+    /// <summary>Puts everything back where it was. The copy is used up: it becomes the state.</summary>
+    public void RestorePins(PinsCopy copy)
+    {
+        (State.Pins, State.Folders, State.TileGroups) = copy;
+        OnPinsChanged();
+    }
+
     public void MovePin(AppEntry app, int newIndex)
     {
         if (State.Pins is not { } pins)
@@ -261,14 +342,17 @@ internal sealed class StateStore
     }
 
     /// <summary>
-    /// Apply a new order for the pins that are visible. Pins for apps that aren't installed right now
-    /// (e.g. on a removable drive) keep their place at the end instead of being dropped.
+    /// Apply a new order for the pins that are visible. Pins of apps that are hidden or not
+    /// installed right now (e.g. on a removable drive) stay where they are among them.
     /// </summary>
     public void ReorderPins(IEnumerable<string> visibleOrder)
     {
-        var order = visibleOrder.ToList();
-        var hidden = (State.Pins ?? []).Where(p => !order.Contains(p, StringComparer.OrdinalIgnoreCase));
-        var updated = order.Concat(hidden).ToList();
+        var order = visibleOrder.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var visible = order.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var next = new Queue<string>(order);
+        // Each place a visible pin had takes the next one of the new order.
+        var updated = (State.Pins ?? []).Select(pin => visible.Contains(pin) && next.Count > 0 ? next.Dequeue() : pin).ToList();
+        updated.AddRange(next); // Ones that weren't pinned before.
         if (State.Pins is not null && updated.SequenceEqual(State.Pins, StringComparer.OrdinalIgnoreCase))
             return;
         State.Pins = updated;
@@ -367,6 +451,12 @@ internal sealed class StateStore
         ScheduleSave();
     }
 
+    public void ShowInRecommended(string key)
+    {
+        if (State.HiddenRecommended.RemoveAll(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase)) > 0)
+            ScheduleSave();
+    }
+
     private void OnPinsChanged()
     {
         PinsChanged?.Invoke();
@@ -389,11 +479,18 @@ internal sealed class StateStore
             try
             {
                 lock (_writeLock) // Two queued writes must not share the temp file.
+                {
+                    if (_keepBadCopy)
+                    {
+                        AppPaths.KeepBadCopy(AppPaths.State);
+                        _keepBadCopy = false;
+                    }
                     AppPaths.WriteAtomic(AppPaths.State, bytes);
+                }
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"State save failed: {ex}");
+                ErrorLog.Write("State save", ex);
             }
         }
         if (synchronous)

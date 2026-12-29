@@ -1,3 +1,5 @@
+using Doorstep.Storage;
+
 namespace Doorstep.Apps;
 
 /// <summary>What an entry in the Start Menu folders is, for tidying the app list.</summary>
@@ -25,6 +27,10 @@ internal enum AppKind
 internal sealed class AppListing
 {
     public static readonly AppListing Empty = new([], [], [], [], new(), new(), new(), [], false, false);
+
+    // The folders are known by their names on disk, which for Windows' own are in English
+    // everywhere. FolderName gives the one to show.
+    private IReadOnlyDictionary<string, string> _folderNames = new Dictionary<string, string>();
 
     private readonly Dictionary<AppEntry, AppKind> _kinds;
     private readonly Dictionary<AppEntry, string> _folders;
@@ -79,6 +85,18 @@ internal sealed class AppListing
         _more.TryGetValue(app, out var more) ? (more.Folder, more.Others) : null;
 
     /// <summary>
+    /// The name Windows shows for a folder path (on disk "Accessories", in German "Zubehör").
+    /// </summary>
+    public string FolderName(string path) => NameOf(path, _folderNames);
+
+    private static string NameOf(string path, IReadOnlyDictionary<string, string> names)
+    {
+        // Windows 7's tree has the folders of tools inside our own Tools.
+        string onDisk = path.StartsWith(ToolsSection + "\\", StringComparison.Ordinal) ? path[(ToolsSection.Length + 1)..] : path;
+        return names.TryGetValue(onDisk, out string? name) ? name : LastSegment(path);
+    }
+
+    /// <summary>
     /// Where the app goes in a classic All Programs tree: a folder path ("" for the top), or null
     /// to leave it out. A folder's main app moves up in its folder's place (one app per folder);
     /// tidying drops readmes and the like, and gathers tools left at the top into "Tools".
@@ -96,7 +114,7 @@ internal sealed class AppListing
             return ToolsFolder;
         // Windows installs some of these at the top and some in Accessibility; Windows 11's own
         // menu shows them all in the folder.
-        if (_tidy && folder.Length == 0 && AccessibilityNames.Contains(app.Name))
+        if (_tidy && folder.Length == 0 && KnownPrograms.IsAccessibility(app))
             return AccessibilityFolder;
         return folder;
     }
@@ -118,11 +136,6 @@ internal sealed class AppListing
     /// <summary>The A-to-Z lists' section of tools, and the folder that gathers them in Windows 7.</summary>
     public const string ToolsSection = "Tools";
 
-    private static readonly HashSet<string> AccessibilityNames = new(StringComparer.CurrentCultureIgnoreCase)
-    {
-        "Magnifier", "Narrator", "On-Screen Keyboard", "Voice access", "Live captions", "Speech Recognition",
-        "Windows Speech Recognition", "Color filters", "Mouse pointer", "Text cursor",
-    };
 
     public const string ToolsFolder = "Other tools";
 
@@ -130,13 +143,14 @@ internal sealed class AppListing
     public bool FoldersFirst { get; init; }
 
     public static AppListing Build(IReadOnlyList<AppEntry> apps, IReadOnlyDictionary<string, string> shortcutFolders,
-        bool tidy, bool onePerFolder, bool foldersFirst = false)
+        bool tidy, bool onePerFolder, bool foldersFirst = false, IReadOnlyDictionary<string, string>? folderNames = null)
     {
+        folderNames ??= new Dictionary<string, string>();
         var kinds = new Dictionary<AppEntry, AppKind>();
         var folders = new Dictionary<AppEntry, string>();
         foreach (var app in apps)
         {
-            string? folder = !app.IsPackaged && shortcutFolders.TryGetValue(app.Name, out var f) ? f : null;
+            string? folder = !app.IsPackaged && shortcutFolders.TryGetValue(app.Name, out var f) ? PickFolder(app, f, apps, shortcutFolders) : null;
             if (folder is not null)
                 folders[app] = folder;
             kinds[app] = Classify(app, folder);
@@ -153,22 +167,28 @@ internal sealed class AppListing
                 if (IsWindowsFolder(group.Key))
                     continue;
                 var members = group.ToList();
-                if (MainApp(members, folders, kinds) is not { } main)
+                if (MainApp(members, folders, kinds) is not var (main, sure))
                     continue;
-                if (onePerFolder)
-                    lifted.Add(main); // Out of its folder, in the folder's place.
+                // What goes behind the main app. Never links that start something else (a game in
+                // Steam). When the main app is a guess (a vendor's folder with several products),
+                // only what belongs to the same program.
+                bool Behind(AppEntry a) => a != main && (kinds[a] == AppKind.Extra ||
+                    (!IsLink(a.Record.TargetPath) && (sure || SameProgram(a, main))));
+                if (onePerFolder && members.All(a => a == main || Behind(a)))
+                    lifted.Add(main); // Out of its folder, in the folder's place. If others stay, so does it.
                 // Shortcuts installed both for this user and for everyone: one of each name.
                 var names = new HashSet<string>(StringComparer.CurrentCultureIgnoreCase) { main.Name };
-                var others = members.Where(a => a != main && names.Add(a.Name))
+                var others = members.Where(a => Behind(a) && names.Add(a.Name))
                     .OrderBy(a => kinds[a] == AppKind.Extra ? 1 : 0)
                     .ThenBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
                 // Without one app per folder, only what tidying hides is worth a "More from".
                 if (others.Count == 0 || (!onePerFolder && !others.Any(a => kinds[a] == AppKind.Extra)))
                     continue;
-                more[main] = (LastSegment(folders[main]) is var leaf && Score(Normalize(main.Name), Normalize(leaf)) > 0 ? leaf : group.Key, others);
+                string at = Score(Normalize(main.Name), Normalize(LastSegment(folders[main]))) > 0 ? folders[main] : group.Key;
+                more[main] = (NameOf(at, folderNames), others);
                 if (onePerFolder)
                 {
-                    foreach (var other in members.Where(a => a != main))
+                    foreach (var other in members.Where(Behind))
                         folded.Add(other);
                 }
             }
@@ -183,7 +203,7 @@ internal sealed class AppListing
                 continue;
             if (!tidy)
                 listed.Add(app);
-            else if (kinds[app] == AppKind.App && (AccessibilityNames.Contains(app.Name) ||
+            else if (kinds[app] == AppKind.App && (KnownPrograms.IsAccessibility(app) ||
                      (folders.TryGetValue(app, out var at) && TopFolder(at).Equals(AccessibilityFolder, StringComparison.CurrentCultureIgnoreCase))))
                 accessibility.Add(app);
             else if (kinds[app] == AppKind.App)
@@ -193,12 +213,16 @@ internal sealed class AppListing
         }
         var listFolders = new List<(string, IReadOnlyList<AppEntry>)>();
         if (accessibility.Count > 1)
-            listFolders.Add((AccessibilityFolder, accessibility));
+            listFolders.Add((NameOf(AccessibilityFolder, folderNames), accessibility));
         else
             listed.AddRange(accessibility); // (Sorted below with the rest.)
         if (accessibility.Count == 1)
             listed.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase));
-        return new AppListing(listed, listFolders, tools, apps.Where(folded.Contains).ToList(), kinds, folders, more, lifted, tidy, onePerFolder) { FoldersFirst = foldersFirst };
+        return new AppListing(listed, listFolders, tools, apps.Where(folded.Contains).ToList(), kinds, folders, more, lifted, tidy, onePerFolder)
+        {
+            FoldersFirst = foldersFirst,
+            _folderNames = folderNames,
+        };
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -209,15 +233,9 @@ internal sealed class AppListing
     private static readonly HashSet<string> ProgramExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".exe", ".msc", ".cpl", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".appref-ms", ".msi", ".scr", ".lnk",
+        ".rdp", ".jar", ".ahk", ".pyw", ".py", ".vbe", ".wsf", ".hta", ".jnlp", ".pif",
     };
 
-    private static readonly string[] ExtraWords =
-    [
-        "uninstall", "uninstaller", "readme", "read me", "license", "licence", "licenses", "licences", "eula",
-        "help", "documentation", "website", "web site", "homepage", "release notes", "user guide",
-        "user manual", "manual", "getting started", "changelog", "change log", "what's new", "on the web",
-        "third-party", "faq",
-    ];
 
     // Folders below Programs whose contents are tools, wherever they sit.
     private static readonly string[] ToolFolders =
@@ -248,6 +266,10 @@ internal sealed class AppListing
         "windows ease of access", "windows system", "microsoft office tools", "games",
     ];
 
+    // Main programs that their folder's name can't tell from the ones beside them: Git Bash, among
+    // Git CMD and Git GUI.
+    private static readonly HashSet<string> MainPrograms = new(StringComparer.OrdinalIgnoreCase) { "git-bash.exe" };
+
     internal static AppKind Classify(AppEntry app, string? folder)
     {
         if (app.IsPackaged)
@@ -256,20 +278,25 @@ internal sealed class AppListing
         string? target = app.Record.TargetPath;
         if (!string.IsNullOrEmpty(target))
         {
-            if (target.Contains("://", StringComparison.Ordinal))
+            // A page to read. Other links start something, like a game (steam://rungameid/...).
+            if (target.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || target.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                 return AppKind.Extra;
-            string ext = Path.GetExtension(target);
+            string ext = IsLink(target) ? "" : Path.GetExtension(target);
             if (ext.Length > 1 && !ProgramExtensions.Contains(ext) && ext.Length <= 6 && !ext.Any(char.IsWhiteSpace))
                 return AppKind.Extra;
-            // A shortcut to a folder ("Logs", "Projects"), not a program.
-            if (ext.Length == 0 && Path.IsPathFullyQualified(target) && Directory.Exists(target))
+            // A shortcut to a folder ("Logs", "Projects"), not a program. A server isn't asked: this
+            // runs on the UI thread, and it may be offline.
+            if (ext.Length == 0 && Path.IsPathFullyQualified(target) && !AppPaths.IsNetwork(target) && Directory.Exists(target))
                 return AppKind.Extra;
         }
-        if (ExtraWords.Any(w => HasWord(name, w)))
+        if (KnownPrograms.IsTool(app) || target is not null && target.EndsWith(".msc", StringComparison.OrdinalIgnoreCase))
+            return AppKind.Tool;
+        if (KnownPrograms.IsAccessibility(app))
+            return AppKind.App;
+        if (KnownPrograms.IsUninstaller(app) || KnownPrograms.ExtraWords.Any(w => HasWord(name, w)) ||
+            KnownPrograms.ExtraParts.Any(p => name.Contains(p, StringComparison.Ordinal)))
             return AppKind.Extra;
 
-        if (target is not null && target.EndsWith(".msc", StringComparison.OrdinalIgnoreCase))
-            return AppKind.Tool;
         if (name.EndsWith("(x86)", StringComparison.Ordinal) || name.EndsWith("(wow)", StringComparison.Ordinal))
             return AppKind.Tool;
         if (folder is not null)
@@ -286,25 +313,56 @@ internal sealed class AppListing
         return AppKind.App;
     }
 
+    private static bool IsLink(string? target) => target?.Contains("://", StringComparison.Ordinal) == true;
+
+    /// <summary>
+    /// Whether two entries are parts of one program: one's folder on disk is the other's, or is
+    /// inside it (Git\git-bash.exe and Git\cmd\git-gui.exe).
+    /// </summary>
+    private static bool SameProgram(AppEntry a, AppEntry b)
+    {
+        string? dirA = ProgramDir(a), dirB = ProgramDir(b);
+        return dirA is not null && dirB is not null &&
+            (dirA.StartsWith(dirB, StringComparison.OrdinalIgnoreCase) || dirB.StartsWith(dirA, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string? ProgramDir(AppEntry app) =>
+        app.HasFileTarget && Path.GetDirectoryName(app.Record.TargetPath) is { } dir ? Path.TrimEndingDirectorySeparator(dir) + "\\" : null;
+
+    /// <summary>
+    /// Shortcuts in different folders can have the same name ("Uninstall"). Their folders then come
+    /// separated by "|": take the one with another part of the same program in it.
+    /// </summary>
+    private static string PickFolder(AppEntry app, string folders, IReadOnlyList<AppEntry> apps, IReadOnlyDictionary<string, string> shortcutFolders)
+    {
+        if (!folders.Contains('|'))
+            return folders;
+        string[] choices = folders.Split('|');
+        return choices.FirstOrDefault(c => apps.Any(a => shortcutFolders.TryGetValue(a.Name, out var f) && f == c && SameProgram(a, app))) ?? choices[0];
+    }
+
     private static bool IsWindowsFolder(string top)
     {
         string lower = top.ToLowerInvariant();
         return WindowsFolders.Contains(lower)
             || lower.StartsWith("visual studio", StringComparison.Ordinal)
-            || lower.StartsWith("microsoft office", StringComparison.Ordinal)
+            || lower.Contains("microsoft office", StringComparison.Ordinal) // "Outils Microsoft Office"
             || lower.StartsWith("windows kits", StringComparison.Ordinal);
     }
 
     /// <summary>
     /// The program a folder is for: the entry whose name matches the folder's (or a subfolder's,
     /// like "Control4\Composer Pro"), shortest first ("BleachBit" over "BleachBit Debugging
-    /// Terminal"); or the folder's only program.
+    /// Terminal"); or the folder's only program. Sure: it has exactly the folder's name, or is that
+    /// only program.
     /// </summary>
-    private static AppEntry? MainApp(List<AppEntry> members, Dictionary<AppEntry, string> folders, Dictionary<AppEntry, AppKind> kinds)
+    private static (AppEntry App, bool Sure)? MainApp(List<AppEntry> members, Dictionary<AppEntry, string> folders, Dictionary<AppEntry, AppKind> kinds)
     {
         var candidates = members.Where(a => kinds[a] != AppKind.Extra).ToList();
         if (candidates.Count == 0)
             return null;
+        if (candidates.Find(a => a.HasFileTarget && MainPrograms.Contains(Path.GetFileName(a.Record.TargetPath!))) is { } known)
+            return (known, false);
         AppEntry? best = null;
         int bestScore = 0;
         foreach (var app in candidates)
@@ -320,10 +378,10 @@ internal sealed class AppListing
             }
         }
         if (best is not null)
-            return best;
+            return (best, bestScore == 4);
         var apps = candidates.Where(a => kinds[a] == AppKind.App).ToList();
         if (apps.Count == 1)
-            return apps[0];
+            return (apps[0], true); // Nothing else in there to hide.
         // A name the others build on: "VLC media player" in VideoLAN, next to "VLC media player
         // skinned".
         var shortest = apps.MinBy(a => a.Name.Length);
@@ -331,7 +389,7 @@ internal sealed class AppListing
         {
             string stem = Normalize(shortest.Name);
             if (stem.Length > 0 && apps.All(a => a == shortest || Score(Normalize(a.Name), stem) >= 3))
-                return shortest;
+                return (shortest, false);
         }
         return null;
     }

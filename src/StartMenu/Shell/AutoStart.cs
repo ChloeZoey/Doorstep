@@ -6,6 +6,9 @@ namespace Doorstep.Shell;
 internal static class AutoStart
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    // Where Task Manager's Startup page keeps what the user turned off there; Windows skips those
+    // even though the Run value is still in place. An odd first byte means off.
+    private const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
     private const string ValueName = "Doorstep";
 
     private static string Command => $"\"{Environment.ProcessPath}\"";
@@ -16,8 +19,10 @@ internal static class AutoStart
         get
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKey);
+            using var approved = Registry.CurrentUser.OpenSubKey(ApprovedKey);
             return key?.GetValue(ValueName) is string value &&
-                   string.Equals(value, Command, StringComparison.OrdinalIgnoreCase);
+                   string.Equals(value, Command, StringComparison.OrdinalIgnoreCase) &&
+                   !(approved?.GetValue(ValueName) is byte[] { Length: > 0 } state && (state[0] & 1) != 0);
         }
     }
 
@@ -28,5 +33,7 @@ internal static class AutoStart
             key.SetValue(ValueName, Command);
         else
             key.DeleteValue(ValueName, throwOnMissingValue: false);
+        using var approved = Registry.CurrentUser.OpenSubKey(ApprovedKey, writable: true);
+        approved?.DeleteValue(ValueName, throwOnMissingValue: false);
     }
 }

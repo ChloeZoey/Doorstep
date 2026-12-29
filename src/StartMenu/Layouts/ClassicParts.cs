@@ -20,7 +20,7 @@ internal static class ClassicParts
         var button = new Button
         {
             Content = content,
-            Height = height,
+            MinHeight = height,
             Padding = new Thickness(10, 0, 10, 0),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Left,

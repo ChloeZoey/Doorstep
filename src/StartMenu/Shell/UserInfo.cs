@@ -12,8 +12,10 @@ internal static partial class UserInfo
     /// <summary>Best-effort display name and account picture. Never throws.</summary>
     public static async Task<Result> GetAsync()
     {
-        string name = GetWin32DisplayName() ?? Environment.UserName;
-        string? picture = GetRegistryPicturePath();
+        // Off the UI thread: on a work PC away from its network, the name can wait for a domain
+        // controller that isn't there.
+        var (name, picture) = await Task.Run(() =>
+            (GetWin32DisplayName() ?? Environment.UserName, GetRegistryPicturePath()));
 
         try
         {

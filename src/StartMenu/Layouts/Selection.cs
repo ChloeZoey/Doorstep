@@ -25,6 +25,8 @@ internal sealed class Selection
 {
     private readonly MenuContext _context;
     private ListViewBase? _list;
+    private ListViewSelectionMode _modeBefore; // The list's own, given back at the end.
+    private object? _selectedBefore;
 
     public Selection(MenuContext context) => _context = context;
 
@@ -49,7 +51,14 @@ internal sealed class Selection
     {
         if (sender is not ListViewBase list || !(IsDown(VirtualKey.Control) || IsDown(VirtualKey.Shift)))
             return false;
-        Begin(list, e.ClickedItem);
+        // Not until the list is done with this click: with Ctrl it would go on to toggle the item
+        // in the mode that Begin sets, unpicking it.
+        var item = e.ClickedItem;
+        list.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_context.IsShown && list.Items.Contains(item))
+                Begin(list, item);
+        });
         return true;
     }
 
@@ -64,6 +73,10 @@ internal sealed class Selection
         if (_list is null)
         {
             _list = list;
+            _modeBefore = list.SelectionMode;
+            _selectedBefore = list.SelectedItem;
+            if (_selectedBefore is not null)
+                list.SelectedItem = null; // The highlighted search result isn't one that was picked.
             // From here a click toggles the item (the list's own Multiple mode), and opens nothing.
             list.IsItemClickEnabled = false;
             list.SelectionMode = ListViewSelectionMode.Multiple;
@@ -84,7 +97,10 @@ internal sealed class Selection
             return;
         _list = null;
         list.SelectionChanged -= OnSelectionChanged;
-        list.SelectionMode = ListViewSelectionMode.None;
+        list.SelectionMode = _modeBefore;
+        if (_modeBefore == ListViewSelectionMode.Single)
+            list.SelectedItem = _selectedBefore is { } item && list.Items.Contains(item) ? item : null;
+        _selectedBefore = null;
         list.IsItemClickEnabled = true;
         Changed?.Invoke();
     }
@@ -127,16 +143,10 @@ internal sealed class Selection
         var files = items.Where(i => AppOf(i) is null).ToList();
         var actions = new List<BulkAction>();
 
-        if (items.Count > 0)
+        if (plainApps.Count > 0 || files.OfType<SearchResult>().Any())
         {
             actions.Add(new BulkAction("Open", "", () =>
-            {
-                End();
-                foreach (var app in plainApps)
-                    _context.LaunchApp(app);
-                foreach (var file in files.OfType<SearchResult>())
-                    _context.Activate(file);
-            }));
+                _ = OpenAsync(plainApps, files.OfType<SearchResult>().ToList())));
         }
 
         var unpinned = plainApps.Where(a => !state.IsPinned(a)).ToList();
@@ -149,12 +159,17 @@ internal sealed class Selection
             }));
 
         var pinned = apps.Where(state.IsPinned).ToList();
+        string unpin = pinned.Count == apps.Count ? "Unpin from Start" : $"Unpin {pinned.Count} from Start";
+        // Unpinning a folder takes its apps along: say so, as its own menu does.
+        int folders = pinned.Count(a => a.IsFolder);
+        if (folders > 0)
+            unpin = folders < pinned.Count ? unpin + ", with folders' apps"
+                : folders == 1 ? "Unpin folder and its apps" : "Unpin folders and their apps";
         if (pinned.Count > 0)
-            actions.Add(new BulkAction(pinned.Count == apps.Count ? "Unpin from Start" : $"Unpin {pinned.Count} from Start", "", () =>
+            actions.Add(new BulkAction(unpin, "", () =>
             {
                 End();
-                foreach (var app in pinned)
-                    state.Unpin(app);
+                _context.Unpin(pinned);
             }));
 
         // Into one folder: an existing one if a folder is among them, else a new one in the
@@ -205,13 +220,24 @@ internal sealed class Selection
         if (paths.Count > 0)
             actions.Add(new BulkAction(paths.Count == 1 ? "Copy as path" : "Copy as paths", "", () =>
             {
-                var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
-                package.SetText(string.Join(Environment.NewLine, paths.Select(p => $"\"{p}\"")));
-                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+                MenuContext.Copy(string.Join(Environment.NewLine, paths.Select(p => $"\"{p}\"")));
                 End();
             }));
 
         return actions;
+    }
+
+    private async Task OpenAsync(IReadOnlyList<AppEntry> apps, IReadOnlyList<SearchResult> files)
+    {
+        try
+        {
+            if (await _context.OpenAllAsync(apps, files))
+                End(); // After a no, the items stay picked.
+        }
+        catch (Exception ex)
+        {
+            ErrorLog.Write("Open selection", ex);
+        }
     }
 
     /// <summary>The actions as a right-click menu, for a right-click on a selected item.</summary>
@@ -243,6 +269,6 @@ internal sealed class Selection
             }
             return sub;
         }
-        return MenuContext.MenuItem(action.Text, action.Glyph, action.Run ?? (() => { }));
+        return MenuContext.MenuItem(action.Text, action.Glyph, MenuContext.AfterMenu(action.Run ?? (() => { })));
     }
 }

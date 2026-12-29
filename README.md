@@ -19,7 +19,7 @@ replaces. It doesn't change any Windows files: close it and the normal Start men
   app, with the rest under **More from** in the right-click menu.
 - **Search** for apps, files (from the Windows Search index), Settings pages, sums and
   commands. Web search is optional and off by default.
-- **Pins and folders** you arrange by dragging.
+- **Pins and folders** you arrange by dragging. Hiding, unpinning and removing can be undone.
 - **Resizable.** Drag the menu's edges; columns are added as it gets wider.
 - **Appearance options:** acrylic, Mica or solid backgrounds, light or dark theme, corners and
   accent tint.
@@ -58,8 +58,10 @@ scheduled task that runs it as administrator. The menu itself never runs as admi
 
 ### Uninstall
 
+In Windows' Settings, under Apps › Installed apps, or with:
+
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Doorstep\uninstall.ps1"
 ```
 
 Your settings and pins are kept unless you add `-RemoveData`.
@@ -67,7 +69,8 @@ Your settings and pins are kept unless you add `-RemoveData`.
 ## Settings
 
 Open settings from the menu, or start the program again while it's running. Everything is stored
-in `%LOCALAPPDATA%\Doorstep`; you can also edit `settings.json` there by hand.
+in `%LOCALAPPDATA%\Doorstep`; you can also edit `settings.json` there by hand. Comments in it are
+lost the next time you change a setting in the app.
 
 ## Privacy
 

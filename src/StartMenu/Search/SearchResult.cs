@@ -60,6 +60,24 @@ public sealed partial class SearchResult
         }
     }
 
+    /// <summary>A copy with another subtitle. Keeps the loaded icon, so the image doesn't blink.</summary>
+    internal SearchResult WithSubtitle(string subtitle) => new()
+    {
+        Kind = Kind,
+        Title = Title,
+        Subtitle = subtitle,
+        App = App,
+        Path = Path,
+        Uri = Uri,
+        Value = Value,
+        IconPath = IconPath,
+        Glyph = Glyph,
+        IconFrom = IconFrom,
+        Time = Time,
+        _icon = _icon,
+        _iconLoaded = _iconLoaded,
+    };
+
     public Visibility ImageVisibility => Icon is null ? Visibility.Collapsed : Visibility.Visible;
     public Visibility GlyphVisibility => Icon is null ? Visibility.Visible : Visibility.Collapsed;
     public Visibility SubtitleVisibility => Subtitle.Length == 0 ? Visibility.Collapsed : Visibility.Visible;

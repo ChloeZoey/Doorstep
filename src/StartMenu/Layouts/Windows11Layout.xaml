@@ -17,26 +17,26 @@
         <Grid.Resources>
             <!-- Pinned tiles, one template per icon size setting -->
             <DataTemplate x:Key="AppTileSmall" x:DataType="apps:AppEntry">
-                <StackPanel Height="70" Padding="4,10,4,0" Spacing="6">
+                <StackPanel MinHeight="70" Padding="4,10,4,0" Spacing="6">
                     <Image Width="24" Height="24" Source="{x:Bind Icon}" />
                     <TextBlock HorizontalAlignment="Center" FontSize="11" Text="{x:Bind Name}" TextAlignment="Center" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
             </DataTemplate>
             <DataTemplate x:Key="AppTileMedium" x:DataType="apps:AppEntry">
-                <StackPanel Height="84" Padding="4,12,4,0" Spacing="6">
+                <StackPanel MinHeight="84" Padding="4,12,4,0" Spacing="6">
                     <Image Width="32" Height="32" Source="{x:Bind Icon}" />
                     <TextBlock HorizontalAlignment="Center" FontSize="12" Text="{x:Bind Name}" TextAlignment="Center" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
             </DataTemplate>
             <DataTemplate x:Key="AppTileLarge" x:DataType="apps:AppEntry">
-                <StackPanel Height="98" Padding="4,14,4,0" Spacing="8">
+                <StackPanel MinHeight="98" Padding="4,14,4,0" Spacing="8">
                     <Image Width="40" Height="40" Source="{x:Bind Icon}" />
                     <TextBlock HorizontalAlignment="Center" FontSize="12" Text="{x:Bind Name}" TextAlignment="Center" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
             </DataTemplate>
 
             <DataTemplate x:Key="RecommendedTemplate" x:DataType="search:SearchResult">
-                <Grid Height="56" Padding="12,0" AutomationProperties.Name="{x:Bind AutomationName}" ColumnSpacing="14">
+                <Grid MinHeight="56" Padding="12,0" AutomationProperties.Name="{x:Bind AutomationName}" ColumnSpacing="14">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="32" />
                         <ColumnDefinition Width="*" />
@@ -72,7 +72,7 @@
             <Grid>
                 <TextBox
                     x:Name="SearchBoxElement"
-                    Height="36"
+                    MinHeight="36"
                     Padding="40,7,12,0"
                     AutomationProperties.Name="Search"
                     CornerRadius="18"
@@ -94,7 +94,7 @@
                 <StackPanel x:Name="HomeContent" Padding="0,0,0,16" SizeChanged="OnHomeSizeChanged" Spacing="8">
                     <Grid Padding="20,0,0,0">
                         <TextBlock VerticalAlignment="Center" Style="{ThemeResource BodyStrongTextBlockStyle}" Text="Pinned" />
-                        <Button AutomationProperties.Name="All apps" Click="OnAllAppsClick" Style="{StaticResource SectionHeaderButtonStyle}">
+                        <Button x:Name="AllAppsButton" AutomationProperties.Name="All apps" Click="OnAllAppsClick" Style="{StaticResource SectionHeaderButtonStyle}">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <TextBlock Text="All" />
                                 <FontIcon FontSize="10" Glyph="&#xE76C;" />
@@ -104,6 +104,7 @@
 
                     <GridView
                         x:Name="PinnedGrid"
+                        AutomationProperties.Name="Pinned"
                         HorizontalAlignment="Center"
                         AllowDrop="True"
                         CanDragItems="True"
@@ -140,6 +141,7 @@
                         <TextBlock Margin="20,20,0,4" Style="{ThemeResource BodyStrongTextBlockStyle}" Text="Recommended" />
                         <GridView
                             x:Name="RecommendedGrid"
+                            AutomationProperties.Name="Recommended"
                             ContextRequested="OnRecommendedContextRequested"
                             IsItemClickEnabled="True"
                             ItemClick="OnRecommendedClick"
@@ -187,7 +189,7 @@
                 </Grid.RowDefinitions>
                 <Grid Padding="20,0,0,0">
                     <TextBlock VerticalAlignment="Center" Style="{ThemeResource BodyStrongTextBlockStyle}" Text="All apps" />
-                    <Button AutomationProperties.Name="Back" Click="OnBackClick" Style="{StaticResource SectionHeaderButtonStyle}">
+                    <Button x:Name="BackButton" AutomationProperties.Name="Back" Click="OnBackClick" Style="{StaticResource SectionHeaderButtonStyle}">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <FontIcon FontSize="10" Glyph="&#xE76B;" />
                             <TextBlock Text="Back" />

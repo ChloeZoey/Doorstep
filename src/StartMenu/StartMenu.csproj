@@ -31,7 +31,7 @@
     <InvariantGlobalization>false</InvariantGlobalization>
     <UseSystemResourceKeys Condition="'$(Configuration)' == 'Release'">true</UseSystemResourceKeys>
     <TieredPGO>true</TieredPGO>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
   </PropertyGroup>
 
   <!-- Record only the .pdb's name in the binary, not the path (and user name) it was built at. -->

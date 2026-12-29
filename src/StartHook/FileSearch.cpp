@@ -9,6 +9,7 @@
 #include <msdasc.h>
 #include <ShlObj.h>
 #include <ShObjIdl.h>
+#include <wrl/implements.h>
 
 #include <algorithm>
 #include <string>
@@ -43,7 +44,27 @@ std::wstring FileNameOf(const std::wstring& path)
     return slash == std::wstring::npos ? path : path.substr(slash + 1);
 }
 
+std::wstring ExtensionOf(const std::wstring& path)
+{
+    const std::wstring name = FileNameOf(path);
+    const size_t dot = name.find_last_of(L'.');
+    return dot == std::wstring::npos ? std::wstring{} : Lower(name.substr(dot));
+}
+
 DWORD Attributes(const std::wstring& path) { return GetFileAttributesW(path.c_str()); }
+
+// "file:C:/Folder/a file.txt" or "file://server/share/a.txt". Nothing in it is escaped.
+std::wstring PathFromItemUrl(const wchar_t* url)
+{
+    if (_wcsnicmp(url, L"file:", 5) != 0)
+        return {};
+    url += 5;
+    if (wcsncmp(url, L"///", 3) == 0)
+        url += 3;
+    std::wstring path = url;
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    return path;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Windows Search
@@ -158,7 +179,7 @@ HRESULT RunQuery(const std::wstring& sql, StartFileCallback callback, void* cont
                     return row[i].status == DBSTATUS_S_OK && row[i].value.vt == VT_BSTR ? row[i].value.bstrVal
                                                                                         : nullptr;
                 };
-                const wchar_t* path = text(0);
+                const std::wstring path = text(0) ? PathFromItemUrl(text(0)) : std::wstring{};
                 const wchar_t* name = text(1);
                 const wchar_t* type = text(3);
 
@@ -171,10 +192,10 @@ HRESULT RunQuery(const std::wstring& sql, StartFileCallback callback, void* cont
                         time = ToInteger(ft);
                 }
 
-                if (path && *path)
+                if (!path.empty())
                 {
                     const std::wstring fallbackName = FileNameOf(path);
-                    StartFileInfo info{path, name && *name ? name : fallbackName.c_str(),
+                    StartFileInfo info{path.c_str(), name && *name ? name : fallbackName.c_str(),
                                        type && _wcsicmp(type, L"Directory") == 0, time};
                     callback(&info, context);
                 }
@@ -194,8 +215,10 @@ HRESULT RunQuery(const std::wstring& sql, StartFileCallback callback, void* cont
 // Recent items
 // ---------------------------------------------------------------------------------------------
 
-std::wstring ResolveShortcut(const std::wstring& lnkPath)
+// attributes: the target's, as they were when the shortcut was made.
+std::wstring ResolveShortcut(const std::wstring& lnkPath, DWORD& attributes)
 {
+    attributes = 0;
     ComPtr<IShellLinkW> link;
     ComPtr<IPersistFile> file;
     if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))) ||
@@ -203,9 +226,47 @@ std::wstring ResolveShortcut(const std::wstring& lnkPath)
         return {};
     wchar_t target[MAX_PATH * 2]{};
     // No IShellLink::Resolve: it can search the disk or hit the network for moved targets.
-    if (link->GetPath(target, ARRAYSIZE(target), nullptr, 0) != S_OK)
+    WIN32_FIND_DATAW data{};
+    if (link->GetPath(target, ARRAYSIZE(target), &data, 0) != S_OK)
         return {};
+    attributes = data.dwFileAttributes;
     return target;
+}
+
+// Describes a file that isn't there, so the shell makes an item for it without looking.
+class StandInData : public Microsoft::WRL::RuntimeClass<
+                        Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IFileSystemBindData>
+{
+public:
+    explicit StandInData(DWORD attributes) { data_.dwFileAttributes = attributes; }
+    IFACEMETHODIMP SetFindData(const WIN32_FIND_DATAW* data) override
+    {
+        data_ = *data;
+        return S_OK;
+    }
+    IFACEMETHODIMP GetFindData(WIN32_FIND_DATAW* data) override
+    {
+        *data = data_;
+        return S_OK;
+    }
+
+private:
+    WIN32_FIND_DATAW data_{};
+};
+
+HRESULT StandInBindContext(DWORD attributes, IBindCtx** result)
+{
+    ComPtr<IBindCtx> context;
+    HRESULT hr;
+    if (FAILED(hr = CreateBindCtx(0, &context)))
+        return hr;
+    BIND_OPTS options{sizeof(options), 0, STGM_CREATE, 0};
+    const ComPtr<StandInData> data = Microsoft::WRL::Make<StandInData>(attributes);
+    if (FAILED(hr = context->SetBindOptions(&options)) ||
+        FAILED(hr = context->RegisterObjectParam(const_cast<LPOLESTR>(STR_FILE_SYS_BIND_DATA), data.Get())))
+        return hr;
+    *result = context.Detach();
+    return S_OK;
 }
 
 struct Emitter
@@ -215,14 +276,20 @@ struct Emitter
     int remaining;
     std::unordered_set<std::wstring> seen;
 
-    // Returns false once enough items have been emitted.
-    bool Emit(const std::wstring& path, LONGLONG time, bool foldersAllowed)
+    // Returns false once enough items have been emitted. known: the attributes the list itself
+    // has for the item, 0 if none.
+    bool Emit(const std::wstring& path, LONGLONG time, bool foldersAllowed, DWORD known = 0)
     {
         if (remaining <= 0)
             return false;
         if (path.empty() || !seen.insert(Lower(path)).second)
             return true;
-        const DWORD attributes = Attributes(path);
+        // Not on another computer: one that's off would hold up every search behind this.
+        DWORD attributes = known;
+        if (!IsRemotePath(path))
+            attributes = Attributes(path);
+        else if (attributes == 0 && ExtensionOf(path).empty())
+            attributes = FILE_ATTRIBUTE_DIRECTORY;
         if (attributes == INVALID_FILE_ATTRIBUTES)
             return true;
         const bool isFolder = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
@@ -247,12 +314,14 @@ STARTHOOK_API HRESULT __stdcall StartFiles_Search(const wchar_t* query, int maxR
         return S_FALSE;
 
     ComInit com(COINIT_MULTITHREADED);
+    // The path comes from ItemUrl: ItemPathDisplay has folders' localized names in it ("Public
+    // Documents", or "Benutzer" for Users), which can't be opened.
     // Start Menu shortcuts are already listed as apps.
     const std::wstring sql = L"SELECT TOP " + std::to_wstring(maxResults) +
-                             L" System.ItemPathDisplay, System.ItemNameDisplay, System.DateModified, System.ItemType"
+                             L" System.ItemUrl, System.ItemNameDisplay, System.DateModified, System.ItemType"
                              L" FROM SystemIndex WHERE SCOPE='file:' AND " +
                              conditions +
-                             L" AND NOT System.ItemFolderPathDisplay LIKE '%\\Start Menu\\%'"
+                             L" AND NOT System.ItemUrl LIKE '%/Start Menu/%'"
                              L" ORDER BY System.DateModified DESC";
     return RunQuery(sql, callback, context);
 }
@@ -292,7 +361,9 @@ STARTHOOK_API HRESULT __stdcall StartFiles_Recent(int maxResults, StartFileCallb
     Emitter emitter{callback, context, maxResults, {}};
     for (const auto& entry : entries)
     {
-        if (!emitter.Emit(ResolveShortcut(entry.lnk), entry.time, /*foldersAllowed*/ false))
+        DWORD attributes;
+        const std::wstring path = ResolveShortcut(entry.lnk, attributes);
+        if (!emitter.Emit(path, entry.time, /*foldersAllowed*/ false, attributes))
             break;
     }
     return S_OK;
@@ -350,8 +421,16 @@ STARTHOOK_API HRESULT __stdcall StartFiles_GetIcon(const wchar_t* path, const wc
     // Ordinary documents share their extension's icon; these carry their own.
     static const wchar_t* const kOwnIcon[] = {L".exe", L".lnk", L".ico", L".url", L".appref-ms", L".msc", L".cpl",
                                               L".scr", L".dll", L".msi"};
-    const std::wstring file = path;
-    const DWORD attributes = Attributes(file);
+    std::wstring file = path;
+    // Standing in for a file on another computer: a made-up local one gives its type's icon without
+    // going to the network.
+    const bool remote = IsRemotePath(file);
+    if (remote)
+        file = L"C:\\Doorstep-stand-in" + ExtensionOf(file);
+    // A folder has no extension; nearly every file does.
+    const DWORD attributes = !remote                      ? Attributes(file)
+                             : ExtensionOf(file).empty() ? FILE_ATTRIBUTE_DIRECTORY
+                                                         : FILE_ATTRIBUTE_NORMAL;
     std::wstring key;
     if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY))
     {
@@ -359,16 +438,14 @@ STARTHOOK_API HRESULT __stdcall StartFiles_GetIcon(const wchar_t* path, const wc
     }
     else
     {
-        const std::wstring name = FileNameOf(file);
-        const size_t dot = name.find_last_of(L'.');
-        const std::wstring extension = dot == std::wstring::npos ? std::wstring{} : Lower(name.substr(dot));
+        const std::wstring extension = ExtensionOf(file);
         const bool own = extension.empty() || std::any_of(std::begin(kOwnIcon), std::end(kOwnIcon), [&](const wchar_t* e) {
                              return extension == e;
                          });
         key = own ? L"file:" + file : L"ext:" + extension;
     }
 
-    const std::wstring png = std::wstring(iconDir) + L"\\f" + HashName(key.c_str()) + L"-" + std::to_wstring(size) + L".png";
+    const std::wstring png = std::wstring(iconDir) + L"\\f" + HashName(key.c_str()) + L"-" + std::to_wstring(size) + L"b.png";
     if (!FileExists(png))
     {
         ComInit com(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -377,14 +454,17 @@ STARTHOOK_API HRESULT __stdcall StartFiles_GetIcon(const wchar_t* path, const wc
         ComPtr<IWICImagingFactory> wic;
         ComPtr<IShellItem> item;
         ComPtr<IShellItemImageFactory> factory;
+        ComPtr<IBindCtx> context;
         HRESULT hr;
+        if (remote && FAILED(hr = StandInBindContext(attributes, &context)))
+            return hr;
         if (FAILED(hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
-            FAILED(hr = SHCreateItemFromParsingName(path, nullptr, IID_PPV_ARGS(&item))) ||
+            FAILED(hr = SHCreateItemFromParsingName(file.c_str(), context.Get(), IID_PPV_ARGS(&item))) ||
             FAILED(hr = item.As(&factory)))
             return hr;
         HBITMAP bitmap = nullptr;
-        if (FAILED(hr = factory->GetImage(SIZE{size, size}, SIIGBF_ICONONLY, &bitmap)) || !bitmap)
-            return FAILED(hr) ? hr : E_FAIL;
+        if (FAILED(hr = GetIconBitmap(factory.Get(), size, &bitmap)))
+            return hr;
         hr = SaveBitmapAsPng(wic.Get(), bitmap, png);
         DeleteObject(bitmap);
         if (FAILED(hr))

@@ -48,9 +48,13 @@ internal static unsafe partial class FilesNative
         return StartFiles_GetIcon(path, iconDir, size, buffer, 1024) >= 0 ? new string(buffer) : null;
     }
 
-    /// <summary>ShellExecuteEx on a background thread; returns immediately.</summary>
+    /// <summary>
+    /// ShellExecuteEx on a background thread; returns immediately. Without a directory, a file
+    /// opens in its own folder, as from File Explorer: scripts often rely on it.
+    /// </summary>
     public static void Execute(string file, string? parameters = null, string? verb = null, string? directory = null) =>
-        StartShell_Execute(file, parameters, verb, directory);
+        StartShell_Execute(file, parameters, verb,
+            directory ?? (System.IO.Path.IsPathFullyQualified(file) ? System.IO.Path.GetDirectoryName(file) : null));
 
     private static int Collect(List<FileHit> hits, Func<nint, nint, int> call)
     {

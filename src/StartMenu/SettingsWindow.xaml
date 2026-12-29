@@ -26,6 +26,7 @@
             IsBackButtonVisible="Collapsed"
             IsPaneToggleButtonVisible="False"
             IsSettingsVisible="False"
+            ItemInvoked="OnNavItemInvoked"
             OpenPaneLength="280"
             PaneDisplayMode="Left"
             SelectionChanged="OnNavSelectionChanged">
@@ -87,6 +88,7 @@
                     <TextBlock
                         x:Name="PageTitle"
                         Margin="0,28,0,16"
+                        AutomationProperties.HeadingLevel="Level1"
                         Style="{StaticResource TitleTextBlockStyle}" />
                     <StackPanel x:Name="Sections" Spacing="4" />
                 </StackPanel>

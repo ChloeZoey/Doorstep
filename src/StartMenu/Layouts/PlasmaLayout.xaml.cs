@@ -75,6 +75,8 @@ public sealed partial class PlasmaLayout : UserControl, IStartLayout
         context.AttachFolderDrop(FavoritesGrid);
         context.AttachDrag(AppList);
         context.AttachDrag(PlacesList);
+        Windows7Layout.AttachNameTips(AppList);
+        Windows7Layout.AttachNameTips(PlacesList);
 
         BuildSideEntries();
         ApplySettings();
@@ -85,6 +87,7 @@ public sealed partial class PlasmaLayout : UserControl, IStartLayout
 
     public FrameworkElement View => this;
     public TextBox SearchBox => SearchBoxElement;
+    public FrameworkElement? BottomControls => BottomBar;
 
     public void Detach()
     {
@@ -105,6 +108,8 @@ public sealed partial class PlasmaLayout : UserControl, IStartLayout
         _hoverTimer.Stop();
         ShowTab(places: false);
         UpdatePanes();
+        if (_context.Pinned.Count > 0)
+            FavoritesGrid.ScrollIntoView(_context.Pinned[0]);
     }
 
     /// <summary>Escape steps back to Favorites before closing.</summary>
@@ -120,6 +125,8 @@ public sealed partial class PlasmaLayout : UserControl, IStartLayout
     public void ApplySettings()
     {
         MenuTint.Visibility = _context.S.Layout.AccentTint ? Visibility.Visible : Visibility.Collapsed;
+        AppEntry.LargeIconSize = 48;
+        _context.UseIconSize(AppEntry.LargeIconSize);
         _search.Refresh();
     }
 
@@ -208,12 +215,9 @@ public sealed partial class PlasmaLayout : UserControl, IStartLayout
         PlacesList.Visibility = places is not null ? Visibility.Visible : Visibility.Collapsed;
         PlacesEmptyText.Visibility = places is { Count: 0 } ? Visibility.Visible : Visibility.Collapsed;
 
+        // In the order given (tools after the rest). A new list each time, so it starts at the top.
         if (apps is not null)
-        {
-            AppList.ItemsSource = apps.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
-            if (entry.Name == "Frequently Used")
-                AppList.ItemsSource = apps;
-        }
+            AppList.ItemsSource = apps.ToList();
         if (places is not null)
         {
             PlacesList.ItemsSource = places;
@@ -240,9 +244,17 @@ public sealed partial class PlasmaLayout : UserControl, IStartLayout
         Add("Videos", "", MenuContext.FolderPath(FooterFolder.Videos));
         foreach (var drive in DriveInfo.GetDrives().Where(d => d.DriveType is DriveType.Fixed or DriveType.Removable && d.IsReady))
         {
-            string label = string.IsNullOrEmpty(drive.VolumeLabel) ? "Local Disk" : drive.VolumeLabel;
-            // In GB as Explorer counts them (1024³ bytes).
-            string free = $"{drive.AvailableFreeSpace / 1073741824.0:0.#} GB free of {drive.TotalSize / 1073741824.0:0.#} GB";
+            string label, free;
+            try
+            {
+                label = string.IsNullOrEmpty(drive.VolumeLabel) ? "Local Disk" : drive.VolumeLabel;
+                // In GB as Explorer counts them (1024³ bytes).
+                free = $"{drive.AvailableFreeSpace / 1073741824.0:0.#} GB free of {drive.TotalSize / 1073741824.0:0.#} GB";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue; // Taken out just now, or it can't be read.
+            }
             Add($"{label} ({drive.Name.TrimEnd('\\')})", drive.DriveType == DriveType.Removable ? "" : "", drive.RootDirectory.FullName, free);
         }
         return places;
@@ -282,7 +294,7 @@ public sealed partial class PlasmaLayout : UserControl, IStartLayout
         await Task.CompletedTask;
         if (_detached)
             return;
-        _programs.Build(_context.Catalog.Apps, _context.Catalog.Listing.TreePath, _context.Catalog.Listing.FoldersFirst);
+        _programs.Build(_context.Catalog.Apps, _context.Catalog.Listing.TreePath, _context.Catalog.Listing.FolderName, _context.Catalog.Listing.FoldersFirst);
 
         string? selected = (SideList.SelectedItem as SideEntry)?.Name;
         bool onPlaces = PlacesTab.IsSelected;

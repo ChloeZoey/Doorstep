@@ -156,7 +156,11 @@ public partial class App : Application
         _catalog?.Dispose();
         _recommended?.Dispose();
         _shellWorker?.Dispose();
-        _window?.Close();
+        if (_window is not null)
+        {
+            _window.Quitting = true;
+            _window.Close();
+        }
         Exit();
     }
 }

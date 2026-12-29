@@ -12,7 +12,7 @@
         <Grid.Resources>
             <CollectionViewSource x:Name="Source" IsSourceGrouped="True" />
             <DataTemplate x:Key="AppTemplate" x:DataType="apps:AppEntry">
-                <Grid Height="40" ColumnSpacing="14">
+                <Grid MinHeight="40" ColumnSpacing="14">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -23,7 +23,7 @@
             </DataTemplate>
             <!-- An app inside an open folder: indented under it. -->
             <DataTemplate x:Key="FolderAppTemplate" x:DataType="apps:AppEntry">
-                <Grid Height="40" Margin="24,0,0,0" ColumnSpacing="14">
+                <Grid MinHeight="40" Margin="24,0,0,0" ColumnSpacing="14">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -33,7 +33,7 @@
                 </Grid>
             </DataTemplate>
             <DataTemplate x:Key="FolderTemplate" x:DataType="apps:AppFolderItem">
-                <Grid Height="40" ColumnSpacing="14">
+                <Grid MinHeight="40" ColumnSpacing="14">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -52,16 +52,22 @@
                 FolderApp="{StaticResource FolderAppTemplate}" />
         </Grid.Resources>
 
-        <SemanticZoom x:Name="Zoom">
+        <SemanticZoom x:Name="Zoom" KeyDown="OnZoomKeyDown">
             <SemanticZoom.ZoomedInView>
                 <ListView
                     x:Name="List"
+                    AutomationProperties.Name="All apps"
                     Padding="8,0,8,16"
                     ContextRequested="OnContextRequested"
                     IsItemClickEnabled="True"
                     ItemClick="OnItemClick"
                     ItemTemplateSelector="{StaticResource ItemTemplates}"
                     SelectionMode="None">
+                    <ListView.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <ItemsStackPanel Loaded="OnPanelLoaded" />
+                        </ItemsPanelTemplate>
+                    </ListView.ItemsPanel>
                     <ListView.GroupStyle>
                         <GroupStyle HidesIfEmpty="True">
                             <GroupStyle.HeaderTemplate>
@@ -74,7 +80,7 @@
                 </ListView>
             </SemanticZoom.ZoomedInView>
             <SemanticZoom.ZoomedOutView>
-                <GridView x:Name="LettersGrid" Margin="0,24,0,0" HorizontalAlignment="Center" VerticalAlignment="Top">
+                <GridView x:Name="LettersGrid" AutomationProperties.Name="Letters" Margin="0,24,0,0" HorizontalAlignment="Center" VerticalAlignment="Top">
                     <GridView.ItemsPanel>
                         <ItemsPanelTemplate>
                             <ItemsWrapGrid MaximumRowsOrColumns="6" Orientation="Horizontal" />

@@ -6,7 +6,8 @@ namespace Doorstep.Search;
 /// </summary>
 internal static class SettingsPages
 {
-    internal sealed record Page(string Name, string Uri, string Keywords, string Area)
+    /// <param name="MainWord">A word this page is the first answer to, though another page's name starts with it.</param>
+    internal sealed record Page(string Name, string Uri, string Keywords, string Area, string? MainWord = null)
     {
         public string SearchName { get; } = Name.ToLowerInvariant();
         public string SearchKeywords { get; } = Keywords.ToLowerInvariant();
@@ -117,23 +118,29 @@ internal static class SettingsPages
         new("Searching Windows", "ms-settings:cortana-windowssearch", "indexing index search locations enhanced", "Privacy & security"),
 
         // Windows Update
-        new("Windows Update", "ms-settings:windowsupdate", "update updates patch upgrade check for updates", "Windows Update"),
+        new("Windows Update", "ms-settings:windowsupdate", "update updates patch upgrade check for updates", "Windows Update", MainWord: "update"),
         new("Update history", "ms-settings:windowsupdate-history", "installed updates history uninstall updates", "Windows Update"),
         new("Advanced update options", "ms-settings:windowsupdate-options", "active hours delivery optimization optional updates", "Windows Update"),
         new("Windows Insider Program", "ms-settings:windowsinsider", "insider preview builds", "Windows Update"),
     ];
 
-    public static List<Page> Rank(string query, int max)
+    /// <summary>Best first. ByName: every word was found in the page's name, not only among its related words.</summary>
+    public static List<(Page Page, bool ByName)> Rank(string query, int max)
     {
         string q = query.Trim().ToLowerInvariant();
         if (q.Length < 2)
             return [];
         string[] tokens = q.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        // "Mouse settings" is the Mouse page; "settings" is in few names. Also while it's being typed.
+        string[] telling = tokens.Where(t => t.Length < 3 || !"settings".StartsWith(t, StringComparison.Ordinal)).ToArray();
+        if (telling.Length > 0)
+            tokens = telling;
 
-        var scored = new List<(Page Page, int Score)>();
+        var scored = new List<(Page Page, int Score, bool ByName)>();
         foreach (var page in All)
         {
             int score = 0;
+            bool byName = true;
             foreach (string token in tokens)
             {
                 int s = ScoreToken(page, token);
@@ -143,24 +150,29 @@ internal static class SettingsPages
                     break;
                 }
                 score += s;
+                byName &= s >= NameScore;
             }
             if (score > 0)
-                scored.Add((page, score));
+                scored.Add((page, score, byName));
         }
         return scored
             .OrderByDescending(s => s.Score)
             .ThenBy(s => s.Page.Name.Length)
             .Take(max)
-            .Select(s => s.Page)
+            .Select(s => (s.Page, s.ByName))
             .ToList();
     }
 
+    private const int NameScore = 800;
+
     private static int ScoreToken(Page page, string token)
     {
+        if (page.MainWord?.StartsWith(token, StringComparison.Ordinal) == true)
+            return 1100;
         if (page.SearchName.StartsWith(token, StringComparison.Ordinal))
             return 1000;
         if (IsWordStart(page.SearchName, token))
-            return 800;
+            return NameScore;
         if (IsWordStart(page.SearchKeywords, token))
             return 500;
         if (token.Length >= 3 && page.SearchName.Contains(token, StringComparison.Ordinal))

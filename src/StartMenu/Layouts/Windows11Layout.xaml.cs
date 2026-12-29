@@ -197,9 +197,21 @@ public sealed partial class Windows11Layout : UserControl, IStartLayout
         storyboard.Begin();
     }
 
-    private void OnAllAppsClick(object sender, RoutedEventArgs e) => SetView(Pane.AllApps);
+    private void OnAllAppsClick(object sender, RoutedEventArgs e) => SwapView(Pane.AllApps, AllAppsButton, BackButton);
 
-    private void OnBackClick(object sender, RoutedEventArgs e) => SetView(Pane.Home);
+    private void OnBackClick(object sender, RoutedEventArgs e) => SwapView(Pane.Home, BackButton, AllAppsButton);
+
+    /// <summary>
+    /// The button pressed goes away with its view. If it had the focus, the one in its place gets
+    /// it: XAML would pick the first button left, the account one, with a focus rectangle.
+    /// </summary>
+    private void SwapView(Pane view, Button pressed, Button twin)
+    {
+        var focus = pressed.FocusState;
+        SetView(view);
+        if (focus != FocusState.Unfocused)
+            twin.Focus(focus);
+    }
 
     private void OnSearchActiveChanged(bool active)
     {

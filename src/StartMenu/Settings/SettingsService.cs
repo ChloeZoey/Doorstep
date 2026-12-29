@@ -10,13 +10,54 @@ namespace Doorstep.Settings;
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true,
     ReadCommentHandling = JsonCommentHandling.Skip,
-    AllowTrailingCommas = true)]
+    AllowTrailingCommas = true,
+    Converters =
+    [
+        typeof(LenientEnum<BackdropKind>), typeof(LenientEnum<ThemeMode>), typeof(LenientEnum<CornerStyle>),
+        typeof(LenientEnum<IconSize>), typeof(LenientEnum<StartPage>), typeof(LenientEnum<MenuStyle>),
+        typeof(LenientEnum<MenuPlacement>), typeof(LenientEnum<MonitorChoice>), typeof(LenientEnum<FooterFolder>),
+        typeof(LenientEnum<LaunchpadDensity>), typeof(LenientEnum<WebSearchEngine>),
+    ])]
 [JsonSerializable(typeof(StartSettings))]
 internal sealed partial class SettingsJsonContext : JsonSerializerContext;
 
 /// <summary>
+/// Reads a name it doesn't know (a typo, or a choice from a newer version) as a value that isn't
+/// defined, which <see cref="StartSettings.Normalize"/> turns into the default. The standard
+/// converter rejects the whole file instead.
+/// </summary>
+internal sealed class LenientEnum<T> : JsonConverter<T> where T : struct, Enum
+{
+    public override T Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        string? name = reader.TokenType switch
+        {
+            JsonTokenType.String => reader.GetString(),
+            JsonTokenType.Number when reader.TryGetInt32(out int number) => number.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            _ => null,
+        };
+        reader.Skip(); // Past the rest, if it's a list or an object.
+        return Parse(name);
+    }
+
+    public override T ReadAsPropertyName(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        Parse(reader.GetString());
+
+    private static T Parse(string? name) =>
+        Enum.TryParse(name, ignoreCase: true, out T value) ? value : Enum.Parse<T>("-1");
+
+    public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(value.ToString());
+
+    public override void WriteAsPropertyName(Utf8JsonWriter writer, T value, JsonSerializerOptions options) =>
+        writer.WritePropertyName(value.ToString());
+}
+
+/// <summary>
 /// Owns settings.json. Changes made in-app are applied immediately and saved with a short debounce;
-/// edits made to the file by hand are picked up live. All members are used on the UI thread.
+/// edits made to the file by hand are picked up live. The menu and the settings window each have one
+/// of these, in their own processes, so a save starts from what the file holds by then. All members
+/// are used on the UI thread.
 /// </summary>
 internal sealed class SettingsService : IDisposable
 {
@@ -25,8 +66,17 @@ internal sealed class SettingsService : IDisposable
     private readonly DispatcherQueueTimer _saveTimer;
     private readonly DispatcherQueueTimer _reloadTimer;
     private FileSystemWatcher? _watcher;
-    private byte[] _lastWritten = [];
+
+    /// <summary>What the file held when it was last read or written here. Null before that.</summary>
+    private byte[]? _lastWritten;
+
+    /// <summary>Changes that aren't in the file yet.</summary>
+    private readonly List<Action<StartSettings>> _pending = [];
+
+    /// <summary>Reset to defaults, and not in the file yet: the save doesn't keep anything from the file.</summary>
+    private bool _startOver;
     private int _reloadAttempts;
+    private int _saveAttempts;
 
     public SettingsService(DispatcherQueue ui)
     {
@@ -52,7 +102,7 @@ internal sealed class SettingsService : IDisposable
 
     public StartSettings Current { get; private set; } = new();
 
-    /// <summary>Set when settings.json can't be parsed; the previous settings stay in effect.</summary>
+    /// <summary>Set when settings.json can't be used; the previous settings stay in effect.</summary>
     public string? LoadError { get; private set; }
 
     /// <summary>Raised after any change. The argument is whoever made it (null = the file).</summary>
@@ -75,10 +125,15 @@ internal sealed class SettingsService : IDisposable
         _watcher.EnableRaisingEvents = true;
     }
 
+    /// <summary>
+    /// Makes a change. It can run again, on settings read anew from the file, so it should only
+    /// depend on its argument and on values captured beforehand (not on what a control shows).
+    /// </summary>
     public void Update(Action<StartSettings> change, object? source = null)
     {
         change(Current);
         Current.Normalize();
+        _pending.Add(change);
         _saveTimer.Stop();
         _saveTimer.Start();
         Changed?.Invoke(source);
@@ -87,6 +142,8 @@ internal sealed class SettingsService : IDisposable
     public void ResetToDefaults(object? source = null)
     {
         Current = new StartSettings();
+        _pending.Clear();
+        _startOver = true;
         Save();
         Changed?.Invoke(source);
     }
@@ -94,20 +151,78 @@ internal sealed class SettingsService : IDisposable
     public void Save()
     {
         _saveTimer.Stop();
+        bool othersChanges = false;
         try
         {
-            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(Current, SettingsJsonContext.Default.StartSettings);
-            _lastWritten = bytes;
+            // Open while the file is read and written, so the menu and the settings window don't
+            // save over each other. While the other one has it this throws, and is tried again.
+            using var turn = new FileStream(FilePath + ".lock", FileMode.OpenOrCreate, FileAccess.Write,
+                FileShare.None, 1, FileOptions.DeleteOnClose);
+            if (File.Exists(FilePath) && File.ReadAllBytes(FilePath) is var bytes && !IsLastWritten(bytes))
+            {
+                try
+                {
+                    var saved = Parse(bytes);
+                    if (!_startOver)
+                    {
+                        Replay(saved);
+                        Current = saved;
+                        othersChanges = true;
+                    }
+                }
+                catch (JsonException)
+                {
+                    AppPaths.KeepBadCopy(FilePath); // It's replaced below.
+                }
+            }
+
+            bytes = JsonSerializer.SerializeToUtf8Bytes(Current, SettingsJsonContext.Default.StartSettings);
             AppPaths.WriteAtomic(FilePath, bytes);
+            _lastWritten = bytes;
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Settings save failed: {ex}");
+            // Usually another program has the file open. The changes stay pending, for the next try.
+            if (++_saveAttempts < 5)
+            {
+                _saveTimer.Start();
+                return;
+            }
+            _saveAttempts = 0;
+            ErrorLog.Write("Settings save", ex);
+            return;
         }
+        _saveAttempts = 0;
+        _pending.Clear();
+        _startOver = false;
+        if (othersChanges || LoadError is not null)
+        {
+            LoadError = null;
+            Changed?.Invoke(null);
+        }
+    }
+
+    private bool IsLastWritten(byte[] bytes) => _lastWritten is not null && bytes.AsSpan().SequenceEqual(_lastWritten);
+
+    /// <summary>Repeats the changes that aren't in the file yet.</summary>
+    private void Replay(StartSettings settings)
+    {
+        foreach (var change in _pending)
+            change(settings);
+        settings.Normalize();
+    }
+
+    internal static StartSettings Parse(ReadOnlySpan<byte> json)
+    {
+        var settings = JsonSerializer.Deserialize(AppPaths.WithoutBom(json), SettingsJsonContext.Default.StartSettings) ?? new StartSettings();
+        settings.Normalize();
+        return settings;
     }
 
     private void Reload()
     {
+        if (_startOver)
+            return; // The file is about to be replaced.
         byte[] bytes;
         try
         {
@@ -122,22 +237,26 @@ internal sealed class SettingsService : IDisposable
         }
         catch (Exception ex)
         {
-            SetError($"Couldn't read settings.json: {ex.Message}");
+            _reloadAttempts = 0;
+            SetError("settings.json can't be opened. Another program may be using it, or it was deleted.", ex);
             return;
         }
 
-        if (bytes.AsSpan().SequenceEqual(_lastWritten))
-            return; // Our own write.
+        if (IsLastWritten(bytes))
+        {
+            // Our own write, or a mistake that was undone.
+            if (LoadError is not null)
+            {
+                LoadError = null;
+                Changed?.Invoke(null);
+            }
+            return;
+        }
 
         try
         {
-            // Some editors (and PowerShell 5's Set-Content) save UTF-8 with a BOM, which the span
-            // overload of the deserializer rejects.
-            ReadOnlySpan<byte> json = bytes;
-            if (json.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
-                json = json[3..];
-            var loaded = JsonSerializer.Deserialize(json, SettingsJsonContext.Default.StartSettings) ?? new StartSettings();
-            loaded.Normalize();
+            var loaded = Parse(bytes);
+            Replay(loaded);
             Current = loaded;
             _lastWritten = bytes;
             LoadError = null;
@@ -145,20 +264,40 @@ internal sealed class SettingsService : IDisposable
         }
         catch (JsonException ex)
         {
-            SetError($"settings.json has an error{(ex.LineNumber is { } line ? $" on line {line + 1}" : "")}: {ex.Message}");
+            SetError(Describe(ex, bytes.Length), ex);
         }
     }
 
-    private void SetError(string message)
+    /// <summary>
+    /// Where the mistake is. The exception's own message isn't for people, and in the Release build
+    /// it's only the name of a text that was left out.
+    /// </summary>
+    internal static string Describe(JsonException ex, int length)
     {
-        LoadError = message;
+        if (length == 0)
+            return "settings.json is empty.";
+        string near = ex.Path is { Length: > 2 } path ? $", at “{path[2..]}”" : ""; // Starts with "$."
+        return ex.LineNumber is { } line ? $"There's a mistake on line {line + 1}{near}." : $"There's a mistake in it{near}.";
+    }
+
+    private void SetError(string message, Exception ex)
+    {
+        ErrorLog.Write($"Settings: {message}", ex);
+        string inUse = _lastWritten is null ? "The default settings are in use" : "The last valid settings are still in use";
+        LoadError = $"{message} {inUse}. If you change a setting here, the file is replaced and the old one is kept as settings.json.bad.";
         Changed?.Invoke(null);
     }
 
     public void Dispose()
     {
-        if (_saveTimer.IsRunning)
+        // The timer won't run any more, so a file that's in use for a moment is waited for here.
+        for (int i = 0; i < 5 && (_pending.Count > 0 || _startOver); i++)
+        {
+            if (i > 0)
+                Thread.Sleep(100);
             Save();
+        }
+        _saveTimer.Stop();
         _watcher?.Dispose();
     }
 }

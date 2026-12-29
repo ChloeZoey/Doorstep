@@ -39,11 +39,14 @@ public sealed partial class Windows7Layout : UserControl, IStartLayout
 
         _search = new SearchController(context, SearchBoxElement, SearchView);
         _search.ActiveChanged += _ => UpdatePanes();
+        // In a narrow menu the whole hint would run under the magnifier.
+        SearchBoxElement.SizeChanged += (_, e) =>
+            SearchBoxElement.PlaceholderText = e.NewSize.Width < 48 + 165 * context.TextScale ? "Search" : "Search programs and files";
 
         _hoverTimer = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().CreateTimer();
         _hoverTimer.Interval = TimeSpan.FromMilliseconds(400); // About Windows 7's hover delay.
         _hoverTimer.IsRepeating = false;
-        _hoverTimer.Tick += (_, _) => _ = ShowJumpListAsync(_hoverApp);
+        _hoverTimer.Tick += (_, _) => OnHoverRested();
 
         ShutDownButton.Flyout = PowerMenu();
         context.AttachDrag(PinnedList, reorders: true);
@@ -51,6 +54,8 @@ public sealed partial class Windows7Layout : UserControl, IStartLayout
         context.AttachDrag(RecentList);
         context.AttachDrag(ProgramsList);
         context.AttachDrag(JumpList);
+        foreach (var list in new ListViewBase[] { PinnedList, RecentList, ProgramsList, JumpList })
+            AttachNameTips(list);
         ApplySettings();
         BuildLinks();
         ShowUser();
@@ -62,6 +67,7 @@ public sealed partial class Windows7Layout : UserControl, IStartLayout
 
     public FrameworkElement View => this;
     public TextBox SearchBox => SearchBoxElement;
+    public FrameworkElement? BottomControls => SearchView.Visibility == Visibility.Visible ? SearchBoxElement : AllProgramsRow;
 
     public void Detach()
     {
@@ -88,6 +94,7 @@ public sealed partial class Windows7Layout : UserControl, IStartLayout
         UpdatePanes();
         ShowLinks();
         HomePane.ChangeView(null, 0, null, disableAnimation: true);
+        PlacesScroll.ChangeView(null, 0, null, disableAnimation: true);
         _ = CheckRecentFilesAsync(); // While hidden, so it never slows a search.
     }
 
@@ -142,6 +149,9 @@ public sealed partial class Windows7Layout : UserControl, IStartLayout
     {
         _showingPrograms = !_showingPrograms;
         UpdatePanes();
+        // From the top each time, not where it was scrolled to when the menu was last open.
+        if (_showingPrograms && _programs.Rows.Count > 0)
+            ProgramsList.ScrollIntoView(_programs.Rows[0]);
         if (_showingPrograms && _context.AnimationsOn)
             Windows11Layout.AnimateIn(ProgramsList, 24);
     }
@@ -171,7 +181,7 @@ public sealed partial class Windows7Layout : UserControl, IStartLayout
     private Task RebuildTreeAsync()
     {
         if (!_detached)
-            _programs.Build(_context.Catalog.Apps, _context.Catalog.Listing.TreePathWithToolsFolder, _context.Catalog.Listing.FoldersFirst,
+            _programs.Build(_context.Catalog.Apps, _context.Catalog.Listing.TreePathWithToolsFolder, _context.Catalog.Listing.FolderName, _context.Catalog.Listing.FoldersFirst,
             lastFolder: AppListing.ToolsSection);
         return Task.CompletedTask;
     }
@@ -191,14 +201,69 @@ public sealed partial class Windows7Layout : UserControl, IStartLayout
         if (e.ClickedItem is not ProgramRow row)
             return;
         if (row.IsFolder)
-        {
-            var (start, count) = _programs.Toggle(row);
-            if (count > 0 && _context.AnimationsOn)
-                FadeInRows(start, count);
-        }
+            ToggleFolder(row);
         else if (row.App is { } app)
             _context.LaunchApp(app);
     }
+
+    private void ToggleFolder(ProgramRow row)
+    {
+        var (start, count) = _programs.Toggle(row);
+        if (count > 0 && _context.AnimationsOn)
+            FadeInRows(start, count);
+    }
+
+    /// <summary>
+    /// Left and Right as in any tree: Right opens a folder; Left closes it, or on anything else
+    /// goes to the folder it's in.
+    /// </summary>
+    private void OnProgramsPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key is not (VirtualKey.Left or VirtualKey.Right) ||
+            FocusManager.GetFocusedElement(XamlRoot) is not Microsoft.UI.Xaml.Controls.Primitives.SelectorItem { Content: ProgramRow row })
+            return;
+        e.Handled = true;
+        bool open = row.Folder?.Expanded == true;
+        if (e.Key == VirtualKey.Right ? row.IsFolder && !open : open)
+            ToggleFolder(row);
+        else if (e.Key == VirtualKey.Left &&
+            _programs.Rows.Take(_programs.Rows.IndexOf(row)).LastOrDefault(r => r.Depth < row.Depth) is { } parent)
+            FocusItem(ProgramsList, parent);
+    }
+
+    /// <summary>Focuses an item even if it's scrolled out of view, where it has no container yet.</summary>
+    private static bool FocusItem(ListViewBase list, object item)
+    {
+        list.ScrollIntoView(item);
+        list.UpdateLayout();
+        return list.ContainerFromItem(item) is Control container && container.Focus(FocusState.Keyboard);
+    }
+
+    /// <summary>
+    /// Names too long for their row (the TextBlock called NameText) show whole in a tooltip. For
+    /// the XP and Plasma lists too.
+    /// </summary>
+    internal static void AttachNameTips(ListViewBase list) => list.ContainerContentChanging += (_, args) =>
+    {
+        if (args.InRecycleQueue || args.ItemContainer.ContentTemplateRoot is not FrameworkElement root ||
+            root.FindName("NameText") is not TextBlock name)
+            return;
+        // Rows are used again for other items as the list scrolls: add the handler once only, and
+        // keep the tooltip right for a name that's cut off like the one before, which raises nothing.
+        name.IsTextTrimmedChanged -= OnNameTrimmedChanged;
+        name.IsTextTrimmedChanged += OnNameTrimmedChanged;
+        if (ToolTipService.GetToolTip(name) is not null)
+            ToolTipService.SetToolTip(name, args.Item switch
+            {
+                AppEntry app => app.Name,
+                ProgramRow row => row.Name,
+                SearchResult result => result.Title,
+                _ => null,
+            });
+    };
+
+    private static void OnNameTrimmedChanged(TextBlock name, IsTextTrimmedChangedEventArgs args) =>
+        ToolTipService.SetToolTip(name, name.IsTextTrimmed ? name.Text : null);
 
     /// <summary>Opacity only, so nothing in a row can move out of line while it plays.</summary>
     private void FadeInRows(int start, int count)
@@ -253,8 +318,8 @@ public sealed partial class Windows7Layout : UserControl, IStartLayout
             e.Handled = true;
             var target = (FrameworkElement)e.OriginalSource;
             Windows.Foundation.Point? point = e.TryGetPosition(target, out var p) ? p : null;
-            string path = ProgramsTree.FolderPath(folder.RelativePath);
-            _context.ShowFileMenu(path, isFolder: true, target, point, open: () => _context.OpenShellLocation(path));
+            if (ProgramsTree.FolderPath(folder.RelativePath) is { } path) // (Tools and the like aren't on disk.)
+                _context.ShowFileMenu(path, isFolder: true, target, point, open: () => _context.OpenShellLocation(path));
             return;
         }
         if (row?.App is null)
@@ -281,8 +346,8 @@ public sealed partial class Windows7Layout : UserControl, IStartLayout
         if (e.Key == VirtualKey.Up)
         {
             ListView list = _showingPrograms ? ProgramsList : RecentList.Items.Count > 0 ? RecentList : PinnedList;
-            if (list.Items.Count > 0 && list.ContainerFromIndex(list.Items.Count - 1) is Control last)
-                e.Handled = last.Focus(FocusState.Keyboard);
+            if (list.Items.Count > 0)
+                e.Handled = FocusItem(list, list.Items[^1]);
         }
     }
 
@@ -302,6 +367,8 @@ public sealed partial class Windows7Layout : UserControl, IStartLayout
     // Right column: links, or the hovered program's recent files
     // ---------------------------------------------------------------------------------------------
 
+    private AppEntry? _jumpApp; // The program whose recent files are showing.
+
     private void OnAppRowPointerEntered(object sender, PointerRoutedEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: AppEntry app } && app != _hoverApp)
@@ -312,8 +379,45 @@ public sealed partial class Windows7Layout : UserControl, IStartLayout
         }
     }
 
+    private void OnAppRowPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        var row = (FrameworkElement)sender;
+        var at = e.GetCurrentPoint(row).Position;
+        if (at.X >= 0 && at.Y >= 0 && at.X < row.ActualWidth && at.Y < row.ActualHeight)
+            return; // Only onto the arrow in the row.
+        _hoverApp = null;
+        LeaveProgram();
+    }
+
+    private void OnProgramsPanelPointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (_hoverApp is null)
+            LeaveProgram();
+    }
+
+    /// <summary>
+    /// The pointer is on nothing with recent files: if it stays in this panel, the links come
+    /// back, after the same pause (which leaves time to cross over to the files).
+    /// </summary>
+    private void LeaveProgram()
+    {
+        _hoverTimer.Stop();
+        if (_jumpApp is not null)
+            _hoverTimer.Start();
+    }
+
+    private void OnHoverRested()
+    {
+        if (_hoverApp is null)
+            ShowLinks();
+        else if (_hoverApp != _jumpApp)
+            _ = ShowJumpListAsync(_hoverApp);
+    }
+
     // Moving into the right column keeps whatever it shows, so you can reach the files.
     private void OnPlacesPointerEntered(object sender, PointerRoutedEventArgs e) => _hoverTimer.Stop();
+
+    private void OnJumpBackClick(object sender, RoutedEventArgs e) => ShowLinks();
 
     private async Task ShowJumpListAsync(AppEntry? app, bool focus = false)
     {
@@ -331,10 +435,12 @@ public sealed partial class Windows7Layout : UserControl, IStartLayout
         }
         JumpTitle.Text = $"Recent · {app.Name}";
         JumpList.ItemsSource = items;
+        _jumpApp = app;
         LinksPanel.Visibility = Visibility.Collapsed;
         JumpPanel.Visibility = Visibility.Visible;
-        if (focus && JumpList.ContainerFromIndex(0) is Control first)
-            first.Focus(FocusState.Keyboard);
+        PlacesScroll.ChangeView(null, 0, null, disableAnimation: true);
+        if (focus)
+            FocusItem(JumpList, items[0]);
     }
 
     private void OnRecentArrowClick(object sender, RoutedEventArgs e)
@@ -390,9 +496,26 @@ public sealed partial class Windows7Layout : UserControl, IStartLayout
 
     private void ShowLinks()
     {
-        _hoverApp = null;
+        var app = _jumpApp;
+        var focus = app is not null && _context.IsShown ? JumpPanelFocus() : FocusState.Unfocused;
+        _hoverApp = _jumpApp = null;
         JumpPanel.Visibility = Visibility.Collapsed;
         LinksPanel.Visibility = Visibility.Visible;
+        if (app is not null)
+            PlacesScroll.ChangeView(null, 0, null, disableAnimation: true);
+        // The focus was on what just went away: back to the program the files are for.
+        if (focus != FocusState.Unfocused && (PinnedList.ContainerFromItem(app) ?? RecentList.ContainerFromItem(app)) is Control row)
+            row.Focus(focus);
+    }
+
+    /// <summary>How the focus got into the recent files (keyboard, pointer), if that's where it is.</summary>
+    private FocusState JumpPanelFocus()
+    {
+        var focused = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
+        for (var element = focused; element is not null; element = VisualTreeHelper.GetParent(element))
+            if (element == JumpPanel)
+                return (focused as Control)?.FocusState ?? FocusState.Programmatic;
+        return FocusState.Unfocused;
     }
 
     private void OnJumpContextRequested(UIElement sender, ContextRequestedEventArgs e) =>
@@ -470,7 +593,8 @@ public sealed partial class Windows7Layout : UserControl, IStartLayout
         menu.Items.Add(MenuContext.MenuItem("Lock", "", () => { _context.Hide(); Power.Lock(); }));
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(MenuContext.MenuItem("Restart", "", () => { _context.Hide(); Power.Restart(); }));
-        menu.Items.Add(MenuContext.MenuItem("Sleep", "", () => { _context.Hide(); Power.Sleep(); }));
+        if (Power.CanSleep)
+            menu.Items.Add(MenuContext.MenuItem("Sleep", "", () => { _context.Hide(); Power.Sleep(); }));
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(MenuContext.MenuItem("Start menu settings", "", _context.OpenStartSettings));
         menu.Items.Add(MenuContext.MenuItem("Exit Doorstep", "", () => App.Current.Quit()));

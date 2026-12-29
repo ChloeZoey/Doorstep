@@ -42,17 +42,18 @@
         <!-- A pinned or most-used program. -->
         <DataTemplate x:Key="ProgramTemplate" x:DataType="apps:AppEntry">
             <Grid
-                Height="42"
+                MinHeight="42"
                 Background="Transparent"
                 ColumnSpacing="12"
-                PointerEntered="OnAppRowPointerEntered">
+                PointerEntered="OnAppRowPointerEntered"
+                PointerExited="OnAppRowPointerExited">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="32" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Image Width="32" Height="32" Source="{x:Bind Icon}" />
-                <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="NameText" Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
                 <!-- Has recent files: hover the row, or click this, to see them on the right. -->
                 <Button
                     Grid.Column="2"
@@ -91,7 +92,8 @@
             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
             BorderThickness="1"
-            CornerRadius="8">
+            CornerRadius="8"
+            PointerEntered="OnProgramsPanelPointerEntered">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="*" />
@@ -149,6 +151,7 @@
                     ContextRequested="OnProgramsContextRequested"
                     IsItemClickEnabled="True"
                     ItemClick="OnProgramRowClick"
+                    PreviewKeyDown="OnProgramsPreviewKeyDown"
                     SelectionMode="None"
                     Visibility="Collapsed">
                     <!--
@@ -166,7 +169,7 @@
                     </ListView.ItemContainerStyle>
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="local:ProgramRow">
-                            <Grid Height="34" Margin="{x:Bind Indent}" AutomationProperties.Name="{x:Bind AutomationName, Mode=OneWay}" ColumnSpacing="10">
+                            <Grid MinHeight="34" Margin="{x:Bind Indent}" AutomationProperties.Name="{x:Bind AutomationName, Mode=OneWay}" ColumnSpacing="10">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="20" />
                                     <ColumnDefinition Width="*" />
@@ -177,20 +180,20 @@
                                     Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
                                     Glyph="&#xE8B7;"
                                     Visibility="{x:Bind FolderVisibility}" />
-                                <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock x:Name="NameText" Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
                             </Grid>
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
 
-                <controls:SearchResultsView x:Name="SearchView" Padding="0,6,0,0" Visibility="Collapsed" />
+                <controls:SearchResultsView x:Name="SearchView" Margin="0,6,0,0" Visibility="Collapsed" />
 
                 <!-- All programs / Back -->
                 <StackPanel x:Name="AllProgramsRow" Grid.Row="1">
                     <Rectangle Height="1" Margin="16,0" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
                     <Button
                         x:Name="AllProgramsButton"
-                        Height="40"
+                        MinHeight="40"
                         Margin="6,4"
                         Padding="10,0"
                         HorizontalAlignment="Stretch"
@@ -209,7 +212,7 @@
                 <Grid Grid.Row="2" Margin="12,0,12,12">
                     <TextBox
                         x:Name="SearchBoxElement"
-                        Height="34"
+                        MinHeight="34"
                         Padding="12,6,36,0"
                         AutomationProperties.Name="Search"
                         IsSpellCheckEnabled="False"
@@ -229,8 +232,8 @@
             </Grid>
         </Border>
 
-        <!-- Places column -->
-        <Grid Grid.Column="1" PointerEntered="OnPlacesPointerEntered">
+        <!-- Places column (transparent rather than nothing, to know when the pointer is in it) -->
+        <Grid Grid.Column="1" Background="Transparent" PointerEntered="OnPlacesPointerEntered">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
@@ -245,38 +248,57 @@
                 Margin="0,8,0,10"
                 HorizontalAlignment="Center" />
 
-            <StackPanel x:Name="LinksPanel" Grid.Row="1" Spacing="2" />
+            <!-- Scrolls when the menu is too short for all of it. The 4 px out and in again leave room for the links' focus frames. -->
+            <ScrollViewer x:Name="PlacesScroll" Grid.Row="1" Margin="-4" Padding="4" VerticalScrollBarVisibility="Auto">
+                <Grid>
+                    <StackPanel x:Name="LinksPanel" Spacing="2" />
 
-            <StackPanel x:Name="JumpPanel" Grid.Row="1" Spacing="4" Visibility="Collapsed">
-                <TextBlock x:Name="JumpTitle" Margin="10,0,0,2" Style="{ThemeResource BodyStrongTextBlockStyle}" Text="Recent" />
-                <ListView
-                    x:Name="JumpList"
-                    AutomationProperties.Name="Recent files"
-                    ContextRequested="OnJumpContextRequested"
-                    IsItemClickEnabled="True"
-                    ItemClick="OnJumpItemClick"
-                    SelectionMode="None">
-                    <ListView.ItemContainerStyle>
-                        <Style BasedOn="{StaticResource DefaultListViewItemStyle}" TargetType="ListViewItem">
-                            <Setter Property="MinHeight" Value="0" />
-                            <Setter Property="Padding" Value="10,0" />
-                        </Style>
-                    </ListView.ItemContainerStyle>
-                    <ListView.ItemTemplate>
-                        <DataTemplate x:DataType="search:SearchResult">
-                            <Grid Height="32" AutomationProperties.Name="{x:Bind AutomationName}" ColumnSpacing="10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="16" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <Image Width="16" Height="16" Source="{x:Bind Icon}" Visibility="{x:Bind ImageVisibility}" />
-                                <FontIcon FontSize="14" Glyph="{x:Bind Glyph}" Visibility="{x:Bind GlyphVisibility}" />
-                                <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="13" Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" />
-                            </Grid>
-                        </DataTemplate>
-                    </ListView.ItemTemplate>
-                </ListView>
-            </StackPanel>
+                    <StackPanel x:Name="JumpPanel" Spacing="4" Visibility="Collapsed">
+                        <Button
+                            MinHeight="34"
+                            Padding="10,0"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left"
+                            AutomationProperties.Name="Back"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Click="OnJumpBackClick">
+                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                <FontIcon FontSize="12" Glyph="&#xE76B;" />
+                                <TextBlock Text="Back" />
+                            </StackPanel>
+                        </Button>
+                        <TextBlock x:Name="JumpTitle" Margin="10,0,0,2" Style="{ThemeResource BodyStrongTextBlockStyle}" Text="Recent" TextTrimming="CharacterEllipsis" />
+                        <ListView
+                            x:Name="JumpList"
+                            AutomationProperties.Name="Recent files"
+                            ContextRequested="OnJumpContextRequested"
+                            IsItemClickEnabled="True"
+                            ItemClick="OnJumpItemClick"
+                            SelectionMode="None">
+                            <ListView.ItemContainerStyle>
+                                <Style BasedOn="{StaticResource DefaultListViewItemStyle}" TargetType="ListViewItem">
+                                    <Setter Property="MinHeight" Value="0" />
+                                    <Setter Property="Padding" Value="10,0" />
+                                </Style>
+                            </ListView.ItemContainerStyle>
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="search:SearchResult">
+                                    <Grid MinHeight="32" AutomationProperties.Name="{x:Bind AutomationName}" ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="16" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Image Width="16" Height="16" Source="{x:Bind Icon}" Visibility="{x:Bind ImageVisibility}" />
+                                        <FontIcon FontSize="14" Glyph="{x:Bind Glyph}" Visibility="{x:Bind GlyphVisibility}" />
+                                        <TextBlock x:Name="NameText" Grid.Column="1" VerticalAlignment="Center" FontSize="13" Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
 
             <TextBlock
                 x:Name="StatusText"

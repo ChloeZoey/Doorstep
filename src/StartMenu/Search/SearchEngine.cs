@@ -23,7 +23,9 @@ internal sealed partial class SearchEngine(ShellWorker worker)
         SearchResult? Calculation,
         List<SearchResult> Apps,
         List<SearchResult> Settings,
-        SearchResult? Web);
+        SearchResult? Site,
+        SearchResult? Web,
+        bool SettingFirst);
 
     public static Instant RunInstant(string query, IReadOnlyList<AppEntry> apps, Func<AppEntry, int> launchCount,
         SearchSettings settings, AppEntry? settingsApp)
@@ -32,30 +34,32 @@ internal sealed partial class SearchEngine(ShellWorker worker)
         var action = settings.Commands ? DetectAction(q) : null;
 
         SearchResult? calculation = null;
-        if (settings.Calculator && action is null && Calculator.TryEvaluate(q) is { } answer)
+        if (settings.Calculator && action is null && Calculator.TryEvaluate(q) is var (shown, copied))
         {
             calculation = new SearchResult
             {
                 Kind = ResultKind.Calculator,
-                Title = answer,
+                Title = shown,
                 Subtitle = $"{q.TrimStart('=')} =  ·  Enter copies the answer",
-                Value = answer,
+                Value = copied,
                 Glyph = "\uE8EF",
             };
         }
 
         bool isCommand = q.StartsWith('>');
-        var appResults = isCommand ? [] : AppSearch.Rank(q, apps, launchCount, MaxApps)
-            .Select(app => new SearchResult { Kind = ResultKind.App, Title = app.Name, Subtitle = app.Kind, App = app })
+        var rankedApps = isCommand ? [] : AppSearch.Rank(q, apps, launchCount, MaxApps);
+        var appResults = rankedApps
+            .Select(a => new SearchResult { Kind = ResultKind.App, Title = a.App.Name, Subtitle = a.App.Kind, App = a.App })
             .ToList();
 
-        var settingResults = !settings.SettingsPages || isCommand ? [] : SettingsPages.Rank(q, MaxSettings)
-            .Select(page => new SearchResult
+        var rankedPages = !settings.SettingsPages || isCommand ? [] : SettingsPages.Rank(q, MaxSettings);
+        var settingResults = rankedPages
+            .Select(p => new SearchResult
             {
                 Kind = ResultKind.Setting,
-                Title = page.Name,
-                Subtitle = $"Settings  ›  {page.Area}",
-                Uri = page.Uri,
+                Title = p.Page.Name,
+                Subtitle = $"Settings  ›  {p.Page.Area}",
+                Uri = p.Page.Uri,
                 Glyph = "\uE713",
                 IconFrom = settingsApp,
             })
@@ -74,11 +78,14 @@ internal sealed partial class SearchEngine(ShellWorker worker)
             };
         }
 
-        return new Instant(q, action, calculation, appResults, settingResults, web);
+        // "vpn" is the VPN page rather than an app that only has those letters in its name.
+        bool settingFirst = rankedPages is [(_, ByName: true), ..] && (rankedApps.Count == 0 || rankedApps[0].Score < 500);
+        var site = settings.Commands && action is null && SitePattern().IsMatch(q) ? Website(q, "https://" + q) : null;
+        return new Instant(q, action, calculation, appResults, settingResults, site, web, settingFirst);
     }
 
     public static bool WantsFiles(Instant instant, SearchSettings settings) =>
-        settings.Files && instant.Query.Length >= 2 && instant.Action is null && instant.Calculation is null;
+        settings.Files && instant.Query.Length >= 2 && instant.Action is null;
 
     /// <summary>
     /// Queries the index on the shell worker. A newer call cancels a queued older one. Returns null
@@ -97,8 +104,9 @@ internal sealed partial class SearchEngine(ShellWorker worker)
     /// <summary>Builds the visible groups. The strongest single result leads as "Best match".</summary>
     public static List<SearchGroup> Compose(Instant instant, List<SearchResult>? files)
     {
-        var best = instant.Action ?? instant.Calculation ?? instant.Apps.FirstOrDefault()
-            ?? instant.Settings.FirstOrDefault() ?? files?.FirstOrDefault();
+        var best = instant.Action ?? instant.Calculation
+            ?? (instant.SettingFirst ? instant.Settings[0] : instant.Apps.FirstOrDefault())
+            ?? instant.Settings.FirstOrDefault() ?? instant.Site ?? files?.FirstOrDefault();
 
         var groups = new List<SearchGroup>(6);
         void Add(string title, IEnumerable<SearchResult> items)
@@ -117,8 +125,7 @@ internal sealed partial class SearchEngine(ShellWorker worker)
             Add("Folders", files.Where(f => f.Kind == ResultKind.Folder));
             Add("Documents", files.Where(f => f.Kind == ResultKind.File));
         }
-        if (instant.Web is { } web)
-            Add("Web", (SearchResult[])[web]);
+        Add("Web", new[] { instant.Site, instant.Web }.OfType<SearchResult>());
         return groups;
     }
 
@@ -126,46 +133,62 @@ internal sealed partial class SearchEngine(ShellWorker worker)
     // Commands, paths and addresses
     // ---------------------------------------------------------------------------------------------
 
-    [GeneratedRegex(@"^(https?://\S+|www\.[\w-]+(\.[\w-]+)+(/\S*)?)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(https?://\S+|www\.[\w-]+(\.[\w-]+)+(:\d+)?([/?#]\S*)?)$", RegexOptions.IgnoreCase)]
     private static partial Regex UrlPattern();
 
-    [GeneratedRegex(@"^([a-zA-Z]:[\\/]|\\\\[^\\]+|%\w+%|~([\\/]|$)|shell:\S)")]
+    // An address typed without "www.": only common endings, and none that files have too (.md, .py, .zip).
+    [GeneratedRegex(@"^[\w-]+(\.[\w-]+)*\.(com|org|net|edu|gov|io|dev|app|ai|co|me|tv|info|eu|uk|de|fr|es|it|nl|ch|at|ca|au|jp|us)(:\d+)?([/?#]\S*)?$", RegexOptions.IgnoreCase)]
+    private static partial Regex SitePattern();
+
+    // With or without an opening quote.
+    [GeneratedRegex(@"^""?([a-zA-Z]:[\\/]|\\\\[^\\]+|%[\w()]+%|~([\\/]|$)|shell:\S)")]
     private static partial Regex PathPattern();
+
+    // Where a program's name ends, for paths that aren't looked up.
+    [GeneratedRegex(@"\.(exe|com|bat|cmd|msc|cpl|msi|lnk)$", RegexOptions.IgnoreCase)]
+    private static partial Regex ProgramPattern();
+
+    private static SearchResult Website(string typed, string address) => new()
+    {
+        Kind = ResultKind.Web,
+        Title = typed,
+        Subtitle = "Open website",
+        Uri = address,
+        Glyph = "\uE774",
+    };
+
+    private static SearchResult Command(string typed, string command) => new()
+    {
+        Kind = ResultKind.Command,
+        Title = typed,
+        Subtitle = "Run command  ·  Ctrl+Shift+Enter runs as administrator",
+        Path = command,
+        Glyph = "\uE756",
+    };
 
     private static SearchResult? DetectAction(string q)
     {
         if (q.StartsWith('>'))
         {
             string command = q[1..].Trim();
-            return command.Length == 0 ? null : new SearchResult
-            {
-                Kind = ResultKind.Command,
-                Title = command,
-                Subtitle = "Run command  ·  Ctrl+Shift+Enter runs as administrator",
-                Path = command,
-                Glyph = "\uE756",
-            };
+            return command.Length == 0 ? null : Command(command, command);
         }
 
         if (UrlPattern().IsMatch(q))
-        {
-            return new SearchResult
-            {
-                Kind = ResultKind.Web,
-                Title = q,
-                Subtitle = "Open website",
-                Uri = q.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? "https://" + q : q,
-                Glyph = "\uE774",
-            };
-        }
+            return Website(q, q.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? "https://" + q : q);
 
         if (PathPattern().IsMatch(q))
         {
-            string path = q.StartsWith('~')
-                ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + q[1..]
-                : q;
-            // Only local paths are checked; a UNC path to an offline server could stall the UI.
-            bool isFolder = !path.StartsWith(@"\\", StringComparison.Ordinal) && !File.Exists(path);
+            string path = Environment.ExpandEnvironmentVariables(q);
+            int tilde = path.StartsWith('"') ? 1 : 0;
+            if (path.Length > tilde && path[tilde] == '~')
+                path = path[..tilde] + Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + path[(tilde + 1)..];
+            var split = SplitPath(path);
+            if (split is (_, not null))
+                return Command(q, path);
+            path = split?.File ?? path.Trim('"');
+            // Only local paths are checked: asking an offline server could stall the UI.
+            bool isFolder = !AppPaths.IsNetwork(path) && !File.Exists(path);
             return new SearchResult
             {
                 Kind = isFolder ? ResultKind.Folder : ResultKind.File,
@@ -181,21 +204,37 @@ internal sealed partial class SearchEngine(ShellWorker worker)
     /// <summary>Splits a Run-dialog style command line into program and arguments.</summary>
     public static (string File, string? Arguments) SplitCommandLine(string command)
     {
-        command = command.Trim();
+        command = Environment.ExpandEnvironmentVariables(command.Trim());
+        if (SplitPath(command) is { } split)
+            return split;
+        int space = command.IndexOf(' ');
+        return space < 0 ? (command, null) : (command[..space], command[(space + 1)..].Trim());
+    }
+
+    /// <summary>
+    /// Splits a command that starts with a full path, in quotes or not: "C:\Program Files\App\app.exe
+    /// -x" ends its path where there's a file of that name. Null if it's neither.
+    /// </summary>
+    private static (string File, string? Arguments)? SplitPath(string command)
+    {
         if (command.StartsWith('"'))
         {
             int close = command.IndexOf('"', 1);
-            if (close > 0)
-            {
-                string rest = command[(close + 1)..].Trim();
-                return (command[1..close], rest.Length > 0 ? rest : null);
-            }
+            return close > 1 ? (command[1..close], Rest(close + 1)) : null;
         }
-        // "C:\Program Files\App\app.exe" typed without quotes.
-        if (File.Exists(Environment.ExpandEnvironmentVariables(command)))
-            return (command, null);
-        int space = command.IndexOf(' ');
-        return space < 0 ? (command, null) : (command[..space], command[(space + 1)..].Trim());
+        if (!Path.IsPathFullyQualified(command))
+            return null;
+        bool network = AppPaths.IsNetwork(command); // Not looked up: an offline server could stall the UI.
+        for (int end = 0; end < command.Length;)
+        {
+            end = command.IndexOf(' ', end + 1) is > 0 and var space ? space : command.Length;
+            string file = command[..end];
+            if (network ? ProgramPattern().IsMatch(file) : File.Exists(file))
+                return (file, Rest(end));
+        }
+        return network || Directory.Exists(command) ? (command, null) : null;
+
+        string? Rest(int start) => command[start..].Trim() is { Length: > 0 } rest ? rest : null;
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -250,16 +289,22 @@ internal sealed partial class SearchEngine(ShellWorker worker)
     /// <summary>Call on the shell worker: extracts the icon.</summary>
     internal static SearchResult ToResult(FileHit hit) => ToResult(hit, Location(hit.Path));
 
-    internal static SearchResult ToResult(FileHit hit, string subtitle) => new()
+    internal static SearchResult ToResult(FileHit hit, string subtitle)
     {
-        Kind = hit.IsFolder ? ResultKind.Folder : ResultKind.File,
-        Title = hit.Name,
-        Subtitle = subtitle,
-        Path = hit.Path,
-        Time = hit.Time,
-        IconPath = FilesNative.GetIcon(hit.Path, AppPaths.IconCacheDir, 64),
-        Glyph = hit.IsFolder ? "\uE8B7" : "\uE8A5",
-    };
+        string? icon = FilesNative.GetIcon(hit.Path, AppPaths.IconCacheDir, 64);
+        if (icon is not null)
+            AppPaths.MarkIconUsed(icon);
+        return new()
+        {
+            Kind = hit.IsFolder ? ResultKind.Folder : ResultKind.File,
+            Title = hit.Name,
+            Subtitle = subtitle,
+            Path = hit.Path,
+            Time = hit.Time,
+            IconPath = icon,
+            Glyph = hit.IsFolder ? "\uE8B7" : "\uE8A5",
+        };
+    }
 
     /// <summary>"Documents › Reports" for files in the profile, else the folder path.</summary>
     public static string Location(string path)
